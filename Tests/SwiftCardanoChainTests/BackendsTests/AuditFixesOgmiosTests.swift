@@ -268,4 +268,26 @@ struct AuditFixesOgmiosTests {
         #expect(found.0.input == input)
         #expect(found.isSpent == false)
     }
+
+    // MARK: KES period info
+
+    @Test("An Ogmios op-cert counter of Int.max throws instead of trapping")
+    func opCertCounterAtIntMaxThrows() async throws {
+        let pool = "pool14cwzrv0mtr68kp44t9fn5wplk9ku20g6rv98sxggd3azg60qukm"
+        let body = rpc("queryLedgerState/operationalCertificates", result: #"{"\#(pool)":\#(Int.max)}"#)
+        let context = try await makeContext(
+            RecordingOgmiosHTTPConnection(overrides: ["queryLedgerState/operationalCertificates": body]))
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.kesPeriodInfo(pool: try PoolOperator(from: pool))
+        }
+    }
+
+    @Test("The next Ogmios op-cert counter is one more than the chain's")
+    func opCertCounterNext() async throws {
+        let context = try await createMockOgmiosChainContext()
+        let info = try await context.kesPeriodInfo(
+            pool: try PoolOperator(from: "pool14cwzrv0mtr68kp44t9fn5wplk9ku20g6rv98sxggd3azg60qukm"))
+        #expect(info.onChainOpCertCount == 6)
+        #expect(info.nextChainOpCertCount == 7)
+    }
 }

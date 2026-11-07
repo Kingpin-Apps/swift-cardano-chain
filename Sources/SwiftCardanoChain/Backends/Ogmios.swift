@@ -639,7 +639,8 @@ public actor OgmiosChainContext: ChainContext {
         let opCertCounter: Int = try matchingPool.value.checked("Ogmios operational certificate counter")
 
         let onChainOpCertCount = opCertCounter
-        let nextChainOpCertCount = onChainOpCertCount + 1
+        let nextChainOpCertCount = try LedgerValues.nextOpCertCount(
+            after: onChainOpCertCount, "Ogmios operational certificate counter")
 
         if let opCert = opCert {
             let onDiskOpCertCount: Int = try opCert.sequenceNumber.checked("operational certificate sequence number")
