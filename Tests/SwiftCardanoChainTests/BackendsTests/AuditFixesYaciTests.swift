@@ -145,4 +145,19 @@ struct AuditFixesYaciTests {
             _ = try YaciDevkitChainContext.certificateOrder(Int64(1), Int32(0), Int64?.none, "test")
         }
     }
+
+    // MARK: - kesPeriodInfo counter overflow
+
+    @Test("kesPeriodInfo throws on an op-cert counter with no successor instead of trapping")
+    func kesCounterOverflowThrows() async throws {
+        let block = """
+            {"number": 1234, "slot": 98765, "epoch": \(YaciMockData.currentEpoch),
+             "slot_leader": "\(YaciMockData.poolAHex)", "op_cert_counter": "\(Int.max)"}
+            """
+        let context = try makeContext(transport: MockYaciTransport(overrides: ["getBlockByNumber": block]))
+        let pool = try PoolOperator(from: YaciMockData.poolABech32)
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.kesPeriodInfo(pool: pool, opCert: nil)
+        }
+    }
 }

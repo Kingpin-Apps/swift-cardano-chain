@@ -1650,16 +1650,17 @@ public actor YaciDevkitChainContext: ChainContext {
             )
         }
         let counter: Int = try LedgerValues.integer(text: counterText, "Yaci op_cert_counter")
+        let next = try LedgerValues.nextOpCertCount(after: counter, "Yaci op_cert_counter")
 
         if let opCert {
             return KESPeriodInfo(
                 onChainOpCertCount: counter,
                 onDiskOpCertCount: try opCert.sequenceNumber.checked("operational certificate sequence number"),
-                nextChainOpCertCount: counter + 1,
+                nextChainOpCertCount: next,
                 onDiskKESStart: try opCert.kesPeriod.checked("operational certificate KES period")
             )
         }
-        return KESPeriodInfo(onChainOpCertCount: counter, nextChainOpCertCount: counter + 1)
+        return KESPeriodInfo(onChainOpCertCount: counter, nextChainOpCertCount: next)
     }
 
     // MARK: - DReps
