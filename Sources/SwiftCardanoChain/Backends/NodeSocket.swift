@@ -503,18 +503,8 @@ public actor NodeSocketChainContext: ChainContext {
         }
 
         let chainDepState = try await withClient { try await $0.queryProtocolState() }
-        let counter = chainDepState.operationalCertCounters[pool]
-
-        let onChainOpCertCount: Int
-        let nextChainOpCertCount: Int
-        if let counter {
-            onChainOpCertCount = try counter.checked("node operational certificate counter")
-            nextChainOpCertCount = onChainOpCertCount + 1
-        } else {
-            // Pool has never minted a block; no entry in the counters map.
-            onChainOpCertCount = -1
-            nextChainOpCertCount = 0
-        }
+        let (onChainOpCertCount, nextChainOpCertCount) = try Self.opCertCounts(
+            onChain: chainDepState.operationalCertCounters[pool])
 
         if let opCert {
             return KESPeriodInfo(
@@ -529,6 +519,15 @@ public actor NodeSocketChainContext: ChainContext {
             onChainOpCertCount: onChainOpCertCount,
             nextChainOpCertCount: nextChainOpCertCount
         )
+    }
+
+    /// The on-chain operational certificate counter and the one the next
+    /// certificate must carry. A pool that has never minted a block has no
+    /// entry in the counters map: -1, and 0 next.
+    static func opCertCounts(onChain counter: UInt64?) throws -> (onChain: Int, next: Int) {
+        guard let counter else { return (-1, 0) }
+        let onChain: Int = try counter.checked("node operational certificate counter")
+        return (onChain, try LedgerValues.nextOpCertCount(after: onChain, "node operational certificate counter"))
     }
 
     public func stakePoolInfo(poolId: String) async throws -> StakePoolInfo {

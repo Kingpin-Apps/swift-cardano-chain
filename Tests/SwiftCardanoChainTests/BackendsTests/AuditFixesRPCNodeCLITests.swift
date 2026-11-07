@@ -122,4 +122,38 @@ struct AuditFixesRPCNodeCLITests {
             try await UTxORPCTests.context().submitTxCBOR(cbor: Data([0x84]))
         }
     }
+
+    // MARK: - Next operational certificate counter
+
+    #if NODESOCKET
+    @Test func aNodeCounterWithNoSuccessorThrows() throws {
+        #expect(throws: CardanoChainError.self) {
+            try NodeSocketChainContext.opCertCounts(onChain: UInt64(Int.max))
+        }
+        #expect(try NodeSocketChainContext.opCertCounts(onChain: 7) == (7, 8))
+        #expect(try NodeSocketChainContext.opCertCounts(onChain: nil) == (-1, 0))
+    }
+    #endif
+
+    #if CLIBACKENDS
+    static func kesJSON(onChain: String) -> Data {
+        Data("""
+            {"qKesNodeStateOperationalCertificateNumber": \(onChain),
+             "qKesOnDiskOperationalCertificateNumber": 3,
+             "qKesStartKesInterval": 100}
+            """.utf8)
+    }
+
+    @Test func aCLICounterWithNoSuccessorThrows() throws {
+        #expect(throws: CardanoChainError.self) {
+            try CardanoCliChainContext.kesPeriodInfo(json: Self.kesJSON(onChain: String(Int.max)))
+        }
+        let info = try CardanoCliChainContext.kesPeriodInfo(json: Self.kesJSON(onChain: "4"))
+        #expect(info.onChainOpCertCount == 4)
+        #expect(info.nextChainOpCertCount == 5)
+        let fresh = try CardanoCliChainContext.kesPeriodInfo(json: Self.kesJSON(onChain: "null"))
+        #expect(fresh.onChainOpCertCount == -1)
+        #expect(fresh.nextChainOpCertCount == 0)
+    }
+    #endif
 }

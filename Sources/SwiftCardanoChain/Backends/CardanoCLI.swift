@@ -679,6 +679,11 @@ public actor CardanoCliChainContext: ChainContext {
         )
 
         let data = try Data(contentsOf: URL(fileURLWithPath: tempQueryFile.path))
+        return try Self.kesPeriodInfo(json: data)
+    }
+
+    /// The KES period info in cardano-cli's `query kes-period-info --out-file` JSON.
+    static func kesPeriodInfo(json data: Data) throws -> KESPeriodInfo {
         guard let dict = try ChainJSON.decode(data, "cardano-cli kes-period-info").object else {
             throw CardanoChainError.valueError("Top-level JSON is not a dictionary")
         }
@@ -697,7 +702,8 @@ public actor CardanoCliChainContext: ChainContext {
         return KESPeriodInfo(
             onChainOpCertCount: onChainOpCertCount,
             onDiskOpCertCount: onDiskOpCertCount,
-            nextChainOpCertCount: onChainOpCertCount + 1,
+            nextChainOpCertCount: try LedgerValues.nextOpCertCount(
+                after: onChainOpCertCount, "cardano-cli on-chain op cert counter"),
             onDiskKESStart: onDiskKESStart
         )
     }
