@@ -432,4 +432,53 @@ struct AuditFixesBlockfrostTests {
             _ = try await context.evaluateTxCBOR(cbor: Data(hex: signedTxHex))
         }
     }
+
+    // MARK: Output token quantities
+
+    static let badQuantities = ["-5", "18446744073709551616"]
+
+    @Test("utxos(address:) throws on a negative or over-Word64 asset quantity", arguments: badQuantities)
+    func utxosBadQuantity(_ quantity: String) async throws {
+        let transport = ScriptedBlockfrostTransport { operation, _ in
+            operation == "get/addresses/{address}/utxos" ? utxoRows(1, assetQuantity: quantity) : nil
+        }
+        let context = try await blockfrostContext(transport)
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.utxos(address: try Address(from: .string(testAddress)))
+        }
+    }
+
+    @Test("utxos(address:) reads a UInt64.max asset quantity")
+    func utxosMaxQuantity() async throws {
+        let transport = ScriptedBlockfrostTransport { operation, _ in
+            operation == "get/addresses/{address}/utxos" ? utxoRows(1, assetQuantity: "\(UInt64.max)") : nil
+        }
+        let context = try await blockfrostContext(transport)
+        let utxos = try await context.utxos(address: try Address(from: .string(testAddress)))
+        let quantities = utxos[0].output.amount.multiAsset.data.values.flatMap { $0.data.values }
+        #expect(quantities == [BigInt(UInt64.max)])
+    }
+
+    @Test("utxo(input:) throws on a negative or over-Word64 asset quantity", arguments: badQuantities)
+    func utxoInputBadQuantity(_ quantity: String) async throws {
+        let transport = ScriptedBlockfrostTransport { operation, _ in
+            guard operation == "get/txs/{hash}/utxos" else { return nil }
+            return json("""
+                {"hash": "39a7a284c2a0948189dc45dec670211cd4d72f7b66c5726c08d9b3df11e44d58",
+                 "inputs": [],
+                 "outputs": [{"address": "\(testAddress)",
+                   "amount": [{"unit": "lovelace", "quantity": "5000000"},
+                              {"unit": "b0d07d45fe9514f80213f4020e5a61241458be626841cde717cb38a76e7574636f696e", "quantity": "\(quantity)"}],
+                   "output_index": 0, "data_hash": null, "inline_datum": null, "collateral": false,
+                   "reference_script_hash": null, "consumed_by_tx": null}]}
+                """)
+        }
+        let context = try await blockfrostContext(transport)
+        let input = TransactionInput(
+            transactionId: try TransactionId(from: .string("39a7a284c2a0948189dc45dec670211cd4d72f7b66c5726c08d9b3df11e44d58")),
+            index: 0)
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.utxo(input: input)
+        }
+    }
 }

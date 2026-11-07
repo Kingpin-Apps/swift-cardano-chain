@@ -598,7 +598,7 @@ public actor BlockFrostChainContext: ChainContext {
                         if multiAssets[policyId] == nil {
                             multiAssets[policyId] = Asset([:])
                         }
-                        multiAssets[policyId]?[assetName] = try LedgerValues.bigInt(text: item.quantity, "Blockfrost asset quantity")
+                        multiAssets[policyId]?[assetName] = try LedgerValues.outputQuantity(text: item.quantity, "Blockfrost asset quantity")
                     }
                 }
 
@@ -692,7 +692,7 @@ public actor BlockFrostChainContext: ChainContext {
                     if multiAssets[policyId] == nil {
                         multiAssets[policyId] = Asset([:])
                     }
-                    multiAssets[policyId]?[assetName] = try LedgerValues.bigInt(text: item.quantity, "Blockfrost asset quantity")
+                    multiAssets[policyId]?[assetName] = try LedgerValues.outputQuantity(text: item.quantity, "Blockfrost asset quantity")
                 }
             }
 
