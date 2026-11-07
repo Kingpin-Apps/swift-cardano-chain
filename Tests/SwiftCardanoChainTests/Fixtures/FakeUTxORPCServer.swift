@@ -1,6 +1,7 @@
 import Foundation
 import GRPCCore
 import GRPCInProcessTransport
+import SwiftCardanoCore
 import SwiftProtobuf
 import UTxORPC
 import UTxORPCCardanoNode
@@ -32,6 +33,8 @@ struct FakeUTxORPCChain: Sendable {
     var poolDistribution: [Utxorpc_V1beta_Cardano_PoolStakeShare]?
     /// A rejection reason makes `SubmitTx` fail with it.
     var submitRejection: String?
+    /// The id `SubmitTx` reports in place of the submitted transaction's own.
+    var submitEchoOverride: Data?
     /// Answer `ReadUtxos` with every output, whatever keys were asked for.
     var readUtxosIgnoresKeys = false
     /// Answers `SearchUtxos` in place of the paginated search, to script a
@@ -211,7 +214,11 @@ struct FakeSubmitService: Utxorpc_V1beta_Submit_SubmitService.SimpleServiceProto
         if let reason = chain.submitRejection {
             throw RPCError(code: .invalidArgument, message: reason)
         }
-        return .with { $0.ref = Data(repeating: 0xC0, count: 32) }
+        // Echo the submitted transaction's id, as a node does.
+        let id = chain.submitEchoOverride
+            ?? (try? Transaction.fromCBOR(data: request.tx.raw).id?.payload)
+            ?? Data(repeating: 0xC0, count: 32)
+        return .with { $0.ref = id }
     }
 
     func waitForTx(

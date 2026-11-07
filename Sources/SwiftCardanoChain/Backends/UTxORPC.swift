@@ -320,18 +320,21 @@ public struct UTxORPCChainContext: ChainContext {
         return response.tx.nativeBytes
     }
 
-    /// Submits the transaction and returns its id.
+    /// Submits the transaction and returns its id, computed from `cbor`.
     ///
     /// - Throws: ``CardanoChainError/transactionFailed(_:)`` with the server's
-    ///   reason when the transaction is rejected.
+    ///   reason when the transaction is rejected, or when the id the server
+    ///   reports is not the submitted transaction's.
     public func submitTxCBOR(cbor: Data) async throws -> String {
         let request = Utxorpc_V1beta_Submit_SubmitTxRequest.with { $0.tx.raw = cbor }
+        let echoed: String
         do {
             let response = try await connector.withServices { try await $0.submit.submitTx(request) }
-            return response.ref.toHex
+            echoed = response.ref.toHex
         } catch let error as RPCError {
             throw CardanoChainError.transactionFailed("UTxO RPC SubmitTx rejected the transaction (\(error.code)): \(error.message)")
         }
+        return try LedgerValues.submittedTransactionId(echoed: echoed, cbor: cbor, "UTxO RPC SubmitTx")
     }
 
     /// The execution units of each redeemer, keyed `<tag>:<index>`.

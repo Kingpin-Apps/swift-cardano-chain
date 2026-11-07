@@ -191,8 +191,9 @@ struct UTxORPCTests {
     // MARK: - Transactions
 
     @Test func submitReturnsTheTransactionId() async throws {
-        let id = try await Self.context().submitTxCBOR(cbor: Data([0x84]))
-        #expect(id == String(repeating: "c0", count: 32))
+        let (_, cbor) = try await Self.mintingChain()
+        let id = try await Self.context().submitTxCBOR(cbor: cbor)
+        #expect(id == (try Transaction.fromCBOR(data: cbor).id?.payload.toHex))
     }
 
     @Test func aRejectedSubmitCarriesTheReason() async throws {

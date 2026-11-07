@@ -100,4 +100,26 @@ struct AuditFixesRPCNodeCLITests {
         #expect(NodeSocketChainContext.utxo([other, wanted], matching: Self.input(0x11, 0)) == wanted)
     }
     #endif
+
+    // MARK: - UTxO RPC submitted transaction id
+
+    /// The id comes from the submitted bytes; a server reporting another one
+    /// is an error, not the answer.
+    @Test func aUTxORPCSubmitEchoingAnotherIdThrows() async throws {
+        let (_, cbor) = try await UTxORPCTests.mintingChain()
+        var chain = FakeUTxORPCChain()
+        chain.submitEchoOverride = Data(repeating: 0xC0, count: 32)
+        do {
+            _ = try await UTxORPCTests.context(chain).submitTxCBOR(cbor: cbor)
+            Issue.record("submit should have failed")
+        } catch CardanoChainError.transactionFailed(let message) {
+            #expect(message?.contains(String(repeating: "c0", count: 32)) == true)
+        }
+    }
+
+    @Test func aUTxORPCSubmitOfNonTransactionCBORThrows() async throws {
+        await #expect(throws: CardanoChainError.self) {
+            try await UTxORPCTests.context().submitTxCBOR(cbor: Data([0x84]))
+        }
+    }
 }
