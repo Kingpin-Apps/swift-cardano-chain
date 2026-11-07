@@ -116,6 +116,55 @@ struct TransactionByHashBindingTests {
     }
 }
 
+// MARK: - Local evaluation fails closed
+
+@Suite("Local evaluation throws on a failed redeemer")
+struct LocalEvaluationFailureTests {
+    @Test("A failing script throws transactionFailed naming its redeemer")
+    func failingScriptThrows() async throws {
+        var parser = UPLCParser()
+        let program = try DeBruijnConverter().convert(try parser.parse("(program 1.1.0 (lam ctx (error)))"))
+        let script = PlutusV3Script(data: try Primitive.bytes(try FlatEncoder().encode(program)).toCBORData())
+        let policy = try scriptHash(script: .plutusV3Script(script))
+
+        let address = TransactionByHashBindingTests.address
+        let input = TransactionInput(transactionId: TransactionId(payload: Data(repeating: 1, count: 32)), index: 0)
+        let spent = UTxO(input: input, output: TransactionOutput(address: address, amount: Value(coin: 10_000_000)))
+        let minted = MultiAsset([policy: Asset([AssetName(from: "T"): BigInt(1)])])
+        let body = TransactionBody(
+            inputs: .list([input]),
+            outputs: [TransactionOutput(address: address, amount: Value(coin: 8_000_000, multiAsset: minted))],
+            fee: 2_000_000,
+            mint: minted,
+            collateral: .list([input])
+        )
+        let redeemer = Redeemer(
+            tag: .mint, index: 0, data: try Unit().toPlutusData(),
+            exUnits: ExecutionUnits(mem: 14_000_000, steps: 10_000_000_000))
+        let tx = Transaction(
+            transactionBody: body,
+            transactionWitnessSet: TransactionWitnessSet(redeemers: .list([redeemer]), plutusV3Script: .list([script])))
+
+        let context = try await BlockFrostChainContext(
+            projectId: "fake-project-id",
+            network: .mainnet,
+            client: SwiftBlockfrostAPI.Client(
+                serverURL: URL(string: "https://cardano-mainnet.blockfrost.io/api/v0")!,
+                transport: MockTransport()
+            )
+        )
+        let parameters = try await context.protocolParameters()
+        let error = await #expect(throws: CardanoChainError.self) {
+            _ = try await context.evaluateTx(tx: tx, resolvedInputs: [spent], protocolParameters: parameters)
+        }
+        guard case .transactionFailed(let message) = error else {
+            Issue.record("Expected transactionFailed, got \(String(describing: error))")
+            return
+        }
+        #expect(message?.contains("mint:0") == true)
+    }
+}
+
 // MARK: - Helpers
 
 /// A transport that answers every request with the same JSON body.

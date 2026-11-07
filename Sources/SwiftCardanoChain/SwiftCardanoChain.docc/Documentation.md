@@ -218,7 +218,9 @@ How the scripts are run depends on the context:
 
 The local evaluator is also available directly. Call it when you already hold the UTxOs for
 every regular and reference input, plus the protocol parameters, or to evaluate without asking
-a remote service. A transaction with a validity interval also needs the chain's slot timeline:
+a remote service. A transaction with a validity interval also needs the chain's slot timeline.
+When a script fails, the evaluator throws ``CardanoChainError/transactionFailed(_:)`` naming
+every failed redeemer, rather than returning units for the ones that passed:
 
 ```swift
 var resolvedInputs: [UTxO] = []

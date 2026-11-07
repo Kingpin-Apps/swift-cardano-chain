@@ -292,7 +292,10 @@ public extension ChainContext {
     ///   - slotTimeline: How to turn slots into POSIX time. A transaction with a
     ///     validity interval cannot be evaluated without one; see ``slotTimeline()``.
     /// - Returns: A dictionary mapping `"<tag>:<index>"` redeemer keys to consumed
-    ///   `ExecutionUnits`. Failed redeemers are omitted.
+    ///   `ExecutionUnits`, one entry for every redeemer.
+    /// - Throws: ``CardanoChainError/transactionFailed(_:)`` listing every redeemer
+    ///   whose script failed, and ``CardanoChainError/valueError(_:)`` when the
+    ///   evaluator reports no budget for a redeemer, rather than a partial result.
     func evaluateTx(
         tx: Transaction,
         resolvedInputs: [UTxO],
@@ -304,14 +307,29 @@ public extension ChainContext {
 
         let redeemers: [Redeemer] = Self.extractRedeemers(from: tx)
 
+        // `description()`, the name the transaction builder keys on: string
+        // interpolation of a `RedeemerTag` gives its JSON form instead.
+        func key(_ r: RedeemerResult) -> String {
+            guard r.index < redeemers.count else { return "unknown:\(r.index)" }
+            let original = redeemers[r.index]
+            return "\(original.tag.map { $0.description() } ?? "unknown"):\(original.index)"
+        }
+
+        let failed = result.redeemers.filter { !$0.passed }
+        guard failed.isEmpty else {
+            throw CardanoChainError.transactionFailed(
+                "Transaction evaluation failed: " + failed.map { r in
+                    "\(key(r)): \(r.error.map { "\($0)" } ?? "failed")"
+                }.joined(separator: "; ")
+            )
+        }
+
         var out: [String: ExecutionUnits] = [:]
         for r in result.redeemers {
-            guard r.passed, r.index < redeemers.count, let consumed = r.consumedBudget else { continue }
-            let original = redeemers[r.index]
-            // `description()`, the name the transaction builder keys on: string
-            // interpolation of a `RedeemerTag` gives its JSON form instead.
-            let tag = original.tag.map { $0.description() } ?? "unknown"
-            let key = "\(tag):\(original.index)"
+            guard r.index < redeemers.count, let consumed = r.consumedBudget else {
+                throw CardanoChainError.valueError("Evaluation returned no budget for redeemer \(key(r))")
+            }
+            let key = key(r)
             out[key] = ExecutionUnits(
                 mem: max(0, consumed.mem),
                 steps: max(0, consumed.cpu)
