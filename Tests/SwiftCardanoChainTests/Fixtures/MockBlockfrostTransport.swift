@@ -627,7 +627,8 @@ struct ParameterChangeMockTransport: ClientTransport {
 /// Hangs a `timelock` reference script off the single address UTxO and serves the script
 /// endpoints Blockfrost uses to resolve it.
 struct BlockfrostNativeScriptMockTransport: ClientTransport {
-    static let scriptHash = "33333333333333333333333333333333333333333333333333333333"
+    /// The hash of the `sig` script on `keyHash` the script endpoints serve.
+    static let scriptHash = "eb44b315526c70154d74f5cf6268f640253c59a2a08d85ee25c8bde4"
     static let keyHash = "646d1b3ac94568a422b687db6c47acdf849f1674982ae4f9a494be43"
 
     private let fallback = MockTransport()

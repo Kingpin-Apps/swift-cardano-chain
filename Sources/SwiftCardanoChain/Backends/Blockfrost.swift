@@ -542,7 +542,14 @@ public actor BlockFrostChainContext: ChainContext {
                     // `NativeScript.fromJSON` is the entry point that understands the
                     // `{"type": "sig", …}` shape; decoding the type directly goes through its
                     // CBOR representation instead.
-                    return .nativeScript(try NativeScript.fromJSON(text))
+                    let native = ScriptType.nativeScript(try NativeScript.fromJSON(text))
+                    // The script must be the one asked for, as `tryFixScript` checks for Plutus.
+                    let actual = try SwiftCardanoCore.scriptHash(script: native).payload.toHex
+                    guard actual == scriptHash.lowercased() else {
+                        throw CardanoChainError.valueError(
+                            "Native script hashes to \(actual), not the requested \(scriptHash)")
+                    }
+                    return native
                 } catch {
                     throw CardanoChainError.blockfrostError(
                         "Failed to get scriptJSON: \(scriptJSON)")

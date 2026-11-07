@@ -481,4 +481,35 @@ struct AuditFixesBlockfrostTests {
             _ = try await context.utxo(input: input)
         }
     }
+
+    // MARK: Native reference scripts
+
+    @Test("A native reference script that does not hash to the listed hash throws")
+    func nativeScriptHashMismatch() async throws {
+        let listed = String(repeating: "33", count: 28)
+        let transport = ScriptedBlockfrostTransport(fallback: BlockfrostNativeScriptMockTransport()) { operation, _ in
+            guard operation == "get/addresses/{address}/utxos" else { return nil }
+            return json("""
+                [{"address": "\(testAddress)",
+                  "tx_hash": "39a7a284c2a0948189dc45dec670211cd4d72f7b66c5726c08d9b3df11e44d58",
+                  "tx_index": 0, "output_index": 0,
+                  "amount": [{"unit": "lovelace", "quantity": "1000000"}],
+                  "block": "123456", "data_hash": null, "inline_datum": null,
+                  "reference_script_hash": "\(listed)"}]
+                """)
+        }
+        let context = try await blockfrostContext(transport)
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.utxos(address: try Address(from: .string(testAddress)))
+        }
+    }
+
+    @Test("A native reference script that hashes to the listed hash is returned")
+    func nativeScriptHashMatch() async throws {
+        let context = try await blockfrostContext(
+            ScriptedBlockfrostTransport(fallback: BlockfrostNativeScriptMockTransport()) { _, _ in nil })
+        let utxos = try await context.utxos(address: try Address(from: .string(testAddress)))
+        let script = try #require(utxos.first?.output.script)
+        #expect(try scriptHash(script: script).payload.toHex == BlockfrostNativeScriptMockTransport.scriptHash)
+    }
 }
