@@ -45,7 +45,8 @@ enum YaciMockData {
     static let proposalTxHash = "2dd15e0ef6e6a17841cb9541c27724072ce4d4b79b91e58432fbaa32d9572531"
     static let infoProposalTxHash = "4dab331457b61b824bbc6ba4b9d9be4750e25c0b5dd42207aeb63c7431a6b704"
     static let anchorHash = "09a9d51df80d12097227fc010657f190fb5d71fe75aa020335b04be07b8e3efd"
-    static let submittedTxHash = "d1662b24fa9fe985fc2dce47455df399cb2e31e1e1819339e885801cc3578908"
+    /// The id of the fixture transaction tests submit, which the mock echoes back.
+    static let submittedTxHash = ChainFixtures.mapRedeemerTransactionId
 
     static let currentEpoch = 12
 

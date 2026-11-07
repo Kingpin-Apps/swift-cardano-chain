@@ -160,4 +160,29 @@ struct AuditFixesYaciTests {
             _ = try await context.kesPeriodInfo(pool: pool, opCert: nil)
         }
     }
+
+    // MARK: - submitTxCBOR id binding
+
+    @Test("submitTxCBOR returns the submitted transaction's own id")
+    func submitReturnsLocalId() async throws {
+        let cbor = Data(hex: try ChainFixtures.mapRedeemerTransactionHex())
+        let id = try await makeContext().submitTxCBOR(cbor: cbor)
+        #expect(id == ChainFixtures.mapRedeemerTransactionId)
+    }
+
+    @Test("submitTxCBOR throws when Yaci echoes a different transaction id")
+    func submitMismatchedEchoThrows() async throws {
+        let cbor = Data(hex: try ChainFixtures.mapRedeemerTransactionHex())
+        let echoed = "\"\(String(repeating: "ab", count: 32))\""
+        let context = try makeContext(transport: MockYaciTransport(overrides: ["submitTx_1": echoed]))
+        await #expect(throws: CardanoChainError.self) { _ = try await context.submitTxCBOR(cbor: cbor) }
+    }
+
+    @Test("submitTxCBOR throws on bytes that are not a transaction")
+    func submitNonTransactionThrows() async throws {
+        let context = try makeContext()
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.submitTxCBOR(cbor: Data([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04]))
+        }
+    }
 }

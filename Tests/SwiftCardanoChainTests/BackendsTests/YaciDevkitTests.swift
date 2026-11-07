@@ -538,7 +538,8 @@ struct YaciDevkitChainContextTests {
     @Test("Test submitTxCBOR")
     func testSubmitTxCBOR() async throws {
         let context = try makeContext()
-        let hash = try await context.submitTxCBOR(cbor: Data([0x84, 0xA7, 0x00]))
+        let hash = try await context.submitTxCBOR(
+            cbor: Data(hex: try ChainFixtures.mapRedeemerTransactionHex()))
 
         #expect(hash == YaciMockData.submittedTxHash)
     }

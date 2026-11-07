@@ -902,16 +902,19 @@ public actor YaciDevkitChainContext: ChainContext {
     /// Submit a transaction.
     ///
     /// Posted as raw bytes with `Content-Type: application/cbor`; the store answers 202 with the
-    /// transaction hash.
+    /// transaction hash. The returned id is computed from `cbor`, and a different id echoed by
+    /// the store throws.
     public func submitTxCBOR(cbor: Data) async throws -> String {
         let output = try await perform("submit the transaction") {
             try await api.client.submitTx1(.init(body: .applicationCbor(HTTPBody(cbor))))
         }
         switch output {
         case .ok(let ok):
-            return try ok.body.json
+            return try LedgerValues.submittedTransactionId(
+                echoed: try ok.body.json, cbor: cbor, "Yaci submitted transaction")
         case .accepted(let accepted):
-            return try accepted.body.json
+            return try LedgerValues.submittedTransactionId(
+                echoed: try accepted.body.json, cbor: cbor, "Yaci submitted transaction")
         case .undocumented(let statusCode, let payload):
             throw CardanoChainError.transactionFailed(
                 "Failed to submit transaction. Error code: \(statusCode). Error message: \(await Self.text(of: payload))"
