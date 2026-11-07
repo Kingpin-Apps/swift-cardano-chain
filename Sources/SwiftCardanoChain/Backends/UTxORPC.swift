@@ -134,6 +134,10 @@ public struct UTxORPCChainContext: ChainContext {
     /// Most UTxOs one `SearchUtxos` page asks for; the node allows up to 10,000.
     static let searchPageSize: Int32 = 1_000
 
+    /// Most `SearchUtxos` pages one ``utxos(address:)`` call follows: ten
+    /// million outputs at the page size, far beyond any real address.
+    static let maxSearchPages = 10_000
+
     public var name: String {
         wrapped.map { "UTxO RPC + \($0.name)" } ?? "UTxO RPC"
     }
@@ -252,7 +256,14 @@ public struct UTxORPCChainContext: ChainContext {
         let addressBytes = address.toBytes()
         var utxos: [UTxO] = []
         var token: String?
+        var seenTokens: Set<String> = []
+        var pages = 0
         repeat {
+            pages += 1
+            guard pages <= Self.maxSearchPages else {
+                throw CardanoChainError.valueError(
+                    "UTxO RPC SearchUtxos returned more than \(Self.maxSearchPages) pages for one address")
+            }
             let request = Utxorpc_V1beta_Query_SearchUtxosRequest.with {
                 $0.predicate.match.cardano.address.exactAddress = addressBytes
                 $0.maxItems = Self.searchPageSize
@@ -261,6 +272,18 @@ public struct UTxORPCChainContext: ChainContext {
             let response = try await call("SearchUtxos") { try await $0.query.searchUtxos(request) }
             utxos += try response.items.map(UTxORPCMapping.utxo)
             token = response.hasNextToken ? response.nextToken : nil
+            if let next = token {
+                // A page that claims more but returned nothing, or a token
+                // already followed, would never finish.
+                guard !response.items.isEmpty else {
+                    throw CardanoChainError.valueError(
+                        "UTxO RPC SearchUtxos returned an empty page with next token \(next)")
+                }
+                guard seenTokens.insert(next).inserted else {
+                    throw CardanoChainError.valueError(
+                        "UTxO RPC SearchUtxos returned next token \(next) twice")
+                }
+            }
         } while token != nil
         return utxos
     }

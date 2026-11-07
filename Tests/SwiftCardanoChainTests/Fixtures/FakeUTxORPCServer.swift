@@ -32,6 +32,9 @@ struct FakeUTxORPCChain: Sendable {
     var poolDistribution: [Utxorpc_V1beta_Cardano_PoolStakeShare]?
     /// A rejection reason makes `SubmitTx` fail with it.
     var submitRejection: String?
+    /// Answers `SearchUtxos` in place of the paginated search, to script a
+    /// misbehaving server.
+    var searchResponder: (@Sendable (Utxorpc_V1beta_Query_SearchUtxosRequest) -> Utxorpc_V1beta_Query_SearchUtxosResponse)?
 
     static let mainnetParams = Utxorpc_V1beta_Cardano_PParams.with {
         $0.coinsPerUtxoByte = .lovelace(4_310)
@@ -127,6 +130,7 @@ struct FakeQueryService: Utxorpc_V1beta_Query_QueryService.SimpleServiceProtocol
     func searchUtxos(
         request: Utxorpc_V1beta_Query_SearchUtxosRequest, context: ServerContext
     ) async throws -> Utxorpc_V1beta_Query_SearchUtxosResponse {
+        if let responder = chain.searchResponder { return responder(request) }
         guard case .cardano(let pattern)? = request.predicate.match.utxoPattern,
               !pattern.address.exactAddress.isEmpty
         else {
