@@ -85,4 +85,81 @@ struct AuditFixesKupoTests {
             _ = try await context.utxos(address: try Address(from: .string(KupoTests.address)))
         }
     }
+
+    // MARK: utxo(input:) bound to the request
+
+    @Test("A Kupo match for another output is ignored, and the wrapped context is asked")
+    func mismatchedKupoReference() async throws {
+        let transport = KupoMockTransport(routes: [
+            "/matches/3@\(KupoTests.txId)": .init(
+                flags: ["resolve_hashes"],
+                body: "[" + KupoTests.match(index: 4, datumType: nil, datum: nil, scriptHash: nil, script: nil, spent: true) + "]")
+        ])
+        let input = try KupoTests.input(3)
+        #expect(try await KupoTests.context(transport).utxo(input: input) == nil)
+
+        let wrapped = AuditWrappedUTxOContext()
+        let (utxo, isSpent) = try #require(try await KupoTests.context(transport, wrapping: wrapped).utxo(input: input))
+        #expect(utxo.input == input)
+        #expect(!isSpent)
+        #expect(await wrapped.asked == [input])
+    }
 }
+
+/// Answers `utxo(input:)` with a plain output for whatever input it is asked about.
+actor AuditWrappedUTxOContext: ChainContext {
+    nonisolated let name = "Wrapped"
+    nonisolated let type: ContextType = .online
+    nonisolated let networkId: NetworkId = .testnet
+    var asked: [TransactionInput] = []
+
+    func protocolParameters() async throws -> ProtocolParameters { throw CardanoChainError.notImplemented(nil) }
+    func genesisParameters() async throws -> GenesisParameters { throw CardanoChainError.notImplemented(nil) }
+    func epoch() async throws -> Int { 0 }
+    func era() async throws -> Era? { nil }
+    func lastBlockSlot() async throws -> Int { 0 }
+
+    func utxo(input: TransactionInput) async throws -> (UTxO, isSpent: Bool)? {
+        asked.append(input)
+        let output = TransactionOutput(address: try Address(from: .string(KupoTests.address)), amount: Value(coin: 1_000_000))
+        return (UTxO(input: input, output: output), false)
+    }
+}
+
+@Suite("Audit fixes: Koios")
+struct AuditFixesKoiosTests {
+    static let txHash = "39a7a284c2a0948189dc45dec670211cd4d72f7b66c5726c08d9b3df11e44d58"
+
+    static func context(_ overrides: [String: String] = [:]) async throws -> KoiosChainContext {
+        try await KoiosChainContext(
+            network: .preview,
+            client: SwiftKoios.Client(
+                serverURL: try SwiftKoios.Network.preview.url(),
+                transport: KoiosMockTransport(overrides: overrides)
+            )
+        )
+    }
+
+    static func utxoRow(index: Int, value: String = "1000000", quantity: String = "50") -> String {
+        """
+        {"tx_hash": "\(txHash)", "tx_index": \(index),
+         "address": "\(KupoTests.address)", "value": "\(value)",
+         "datum_hash": null, "inline_datum": null, "reference_script": null,
+         "asset_list": [{"policy_id": "b0d07d45fe9514f80213f4020e5a61241458be626841cde717cb38a7",
+                         "asset_name": "6574636f696e", "quantity": "\(quantity)"}],
+         "is_spent": false}
+        """
+    }
+
+    @Test("utxo(input:) returns only the row for the requested output")
+    func utxoBoundToRequest() async throws {
+        let id = try TransactionId(from: .string(Self.txHash))
+        // The canned response is for output 0; asking for output 1 finds nothing.
+        #expect(try await Self.context().utxo(input: TransactionInput(transactionId: id, index: 1)) == nil)
+
+        let context = try await Self.context(["utxo_info": "[\(Self.utxoRow(index: 5)),\(Self.utxoRow(index: 1))]"])
+        let (utxo, _) = try #require(try await context.utxo(input: TransactionInput(transactionId: id, index: 1)))
+        #expect(utxo.input == TransactionInput(transactionId: id, index: 1))
+    }
+}
+

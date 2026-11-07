@@ -103,8 +103,11 @@ public struct KupoChainContext: ChainContext {
         let pattern = Components.Parameters.Pattern(
             outputReferencePattern: "\(input.index)@\(input.transactionId.payload.toHex)"
         )
-        if let match = try await matches(pattern, unspent: false).first {
-            return (try await utxo(from: match), match.spentAt != nil)
+        // Only a match for the output asked about counts; anything else Kupo
+        // returns is ignored.
+        for match in try await matches(pattern, unspent: false) {
+            let utxo = try await utxo(from: match)
+            if utxo.input == input { return (utxo, match.spentAt != nil) }
         }
         return try await wrapped?.utxo(input: input)
     }

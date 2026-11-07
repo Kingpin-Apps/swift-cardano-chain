@@ -594,23 +594,27 @@ public actor KoiosChainContext: ChainContext {
         do {
             let results = try response.ok.body.json
 
-            guard let result = results.first else {
+            // Only the row for the output asked about counts.
+            var matched: (row: Int, TransactionInput, String)?
+            for (position, row) in results.enumerated() {
+                guard let txHashStr = row.txHash, let txIndex = row.txIndex, let addressStr = row.address else {
+                    continue
+                }
+                let txIn = TransactionInput(
+                    transactionId: try LedgerValues.hash(hex: txHashStr, as: TransactionId.self, "Koios TransactionId"),
+                    index: try LedgerValues.integer(txIndex, as: UInt16.self, "Koios output index")
+                )
+                if txIn == input {
+                    matched = (position, txIn, addressStr)
+                    break
+                }
+            }
+            guard let (position, txIn, addressStr) = matched else {
                 return nil
             }
+            let result = results[position]
 
             let isSpent = result.isSpent ?? false
-
-            guard let txHashStr = result.txHash,
-                let txIndex = result.txIndex,
-                let addressStr = result.address
-            else {
-                return nil
-            }
-
-            let txIn = TransactionInput(
-                transactionId: try LedgerValues.hash(hex: txHashStr, as: TransactionId.self, "Koios TransactionId"),
-                index: try LedgerValues.integer(txIndex, as: UInt16.self, "Koios output index")
-            )
 
             var lovelaceAmount: UInt64? = nil
             var multiAssets = MultiAsset([:])
