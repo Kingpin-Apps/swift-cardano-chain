@@ -217,7 +217,11 @@ public struct UTxORPCChainContext: ChainContext {
     }
 
     /// The node's own era when it serves `cardano.rpc.Node`, otherwise the
-    /// last era of the era summary, otherwise the era the epoch falls in.
+    /// last era of the era summary, otherwise the era of the protocol
+    /// version in the current parameters.
+    ///
+    /// The protocol version means the same on every network; epoch numbers
+    /// do not, so the era is never read off mainnet's epoch table.
     public func era() async throws -> Era? {
         if let era = try await nodeEra() { return era }
         if let summaries = try await eraSummaries(),
@@ -225,7 +229,7 @@ public struct UTxORPCChainContext: ChainContext {
            let era = Era(rawValue: last.name.lowercased()) {
             return era
         }
-        return Era.fromEpoch(epoch: try await epoch().checked("UTxO RPC epoch"))
+        return LedgerValues.era(protocolMajor: try await protocolParameters().protocolVersion.major)
     }
 
     public func lastBlockSlot() async throws -> Int {

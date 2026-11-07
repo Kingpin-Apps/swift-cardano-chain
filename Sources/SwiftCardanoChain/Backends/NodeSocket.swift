@@ -71,8 +71,15 @@ public actor NodeSocketChainContext: ChainContext {
 
     // MARK: - Async Properties
 
+    /// The era of the protocol version in the current protocol parameters,
+    /// which, unlike an epoch number, means the same on every network.
     public func era() async throws -> Era? {
-        Era.fromEpoch(epoch: try await epoch().checked("node epoch"))
+        Self.era(of: try await protocolParameters())
+    }
+
+    /// The era `parameters`' protocol version belongs to.
+    static func era(of parameters: ProtocolParameters) -> Era {
+        LedgerValues.era(protocolMajor: parameters.protocolVersion.major)
     }
 
     public func epoch() async throws -> Int {
@@ -282,13 +289,14 @@ public actor NodeSocketChainContext: ChainContext {
     /// time elapsed since `systemStart`, expressed as a percentage with two decimals.
     public func chainTip() async throws -> ChainTip {
         let network = self._network
-        let (tip, epochNo, epochLength, slotLength, systemStart) = try await withClient {
+        let (tip, epochNo, era, epochLength, slotLength, systemStart) = try await withClient {
             connection in
             // LocalStateQuery uses a single state machine per connection — Acquire→Query→
             // Release — so the LSQ calls must be sequential. Run them first, finish their
             // sessions, then do the ChainSync round-trip last so its cancellation doesn't
             // overlap with anything else on the wire.
             let resolvedEpoch = try await connection.queryEpochNo()
+            let resolvedEra = Self.era(of: try await connection.queryProtocolParameters()).rawValue
             let genConfig = try await connection.queryGenesisConfig()
             guard case .shelley(let shelley) = genConfig else {
                 throw CardanoChainError.operationError(
@@ -299,13 +307,13 @@ public actor NodeSocketChainContext: ChainContext {
             return (
                 resolvedTip,
                 resolvedEpoch,
+                resolvedEra,
                 params.epochLength,
                 params.slotLength,
                 params.systemStart
             )
         }
 
-        let era = Era.fromEpoch(epoch: epochNo).rawValue
         let slotInt: Int
         let hashHex: String?
         switch tip.point {

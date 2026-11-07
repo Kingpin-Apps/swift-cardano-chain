@@ -156,4 +156,32 @@ struct AuditFixesRPCNodeCLITests {
         #expect(fresh.nextChainOpCertCount == 0)
     }
     #endif
+
+    // MARK: - Era from the protocol version, not mainnet's epoch table
+
+    /// Preprod at an early epoch: mainnet's table would say Byron; the
+    /// protocol version says the real era.
+    @Test(arguments: [(UInt32(10), Era.conway), (8, .babbage), (6, .alonzo)])
+    func aUTxORPCEraFallbackFollowsTheProtocolVersion(_ major: UInt32, _ era: Era) async throws {
+        var chain = FakeUTxORPCChain()
+        chain.nodeService = false
+        chain.tipSlot = 200_000
+        chain.params.protocolVersion = .with { $0.major = major; $0.minor = 0 }
+        let context = UTxORPCTests.context(chain, network: .preprod)
+        #expect(try await context.era() == era)
+        #expect(try await context.chainTip().era == era.rawValue)
+    }
+
+    #if NODESOCKET
+    /// The node backend reads the era off the protocol parameters too.
+    @Test func aNodeEraFollowsTheProtocolVersion() async throws {
+        var chain = FakeUTxORPCChain()
+        chain.params.protocolVersion = .with { $0.major = 9; $0.minor = 1 }
+        let params = try await UTxORPCTests.context(chain).protocolParameters()
+        #expect(NodeSocketChainContext.era(of: params) == .conway)
+        chain.params.protocolVersion = .with { $0.major = 7; $0.minor = 0 }
+        let babbage = try await UTxORPCTests.context(chain).protocolParameters()
+        #expect(NodeSocketChainContext.era(of: babbage) == .babbage)
+    }
+    #endif
 }
