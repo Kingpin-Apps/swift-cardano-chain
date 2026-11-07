@@ -197,6 +197,71 @@ struct StrictStakePoolDefaultTests {
     }
 }
 
+// MARK: - Sub and virtual handles are bound to the requested handle
+
+@Suite("Sub and virtual handle answers are bound to the handle asked for")
+struct SubHandleBindingTests {
+    static let address =
+        "addr1qyeaulx8ghvlvhje4n7jaq0n3y9gqkyjenlaw950p4v0yrdz7kedjgqglu583zsc4r2mcantxfk0vt62x6vmm2vyskdsqntqw2"
+
+    @Test("CIP-68 and virtual answers that encode the handle are accepted")
+    func matchingAnswers() throws {
+        // Live Handles API values: `_@lol` (NFT sub-handle) and `0@1.11` (virtual).
+        #expect(try subHandleAssetKind(handle: "_@lol", name: "_@lol", hex: "000de1405f406c6f6c")
+            == .cip68("000de1405f406c6f6c"))
+        #expect(try subHandleAssetKind(handle: "0@1.11", name: "0@1.11", hex: "000000003040312E3131")
+            == .virtual("000000003040312e3131"))
+    }
+
+    @Test("An answer for another handle is refused", arguments: [
+        // A different name, with an asset that matches that name.
+        ("eve@bob", "000de140" + convertAssetNameToHex("eve@bob")),
+        // The right name, with another handle's asset.
+        ("alice@bob", "000de140" + convertAssetNameToHex("eve@bob")),
+        ("alice@bob", "00000000" + convertAssetNameToHex("eve@bob")),
+        // A prefix with nothing after it, which the old prefix check accepted.
+        ("alice@bob", "000de140"),
+    ])
+    func mismatchedAnswers(name: String, hex: String) {
+        #expect(throws: AdaHandleError.self) {
+            _ = try subHandleAssetKind(handle: "alice@bob", name: name, hex: hex)
+        }
+    }
+
+    @Test("resolveSubOrVirtualHandle refuses a substituted asset before asking Koios")
+    func resolverRefusesSubstitution() async throws {
+        let body = """
+        {"name": "alice@bob", "hex": "000de140\(convertAssetNameToHex("eve@bob"))",
+         "resolved_addresses": {"ada": "\(Self.address)"}}
+        """
+        let handles = try Handles(
+            network: .mainnet,
+            apiKey: "test",
+            client: SwiftHandlesAPI.Client(
+                serverURL: URL(string: "https://api.handle.me")!,
+                transport: FixedJSONTransport(body: body)
+            )
+        )
+        let koios = try Koios(
+            network: .mainnet,
+            apiKey: "test",
+            client: SwiftKoios.Client(
+                serverURL: URL(string: "https://api.koios.rest/api/v1")!,
+                transport: KoiosMockTransport()
+            )
+        )
+        let error = await #expect(throws: AdaHandleError.self) {
+            _ = try await resolveSubOrVirtualHandle(
+                handle: "alice@bob", policyId: try getPolicyId(for: .mainnet),
+                network: .mainnet, koios: koios, handles: handles)
+        }
+        guard case .adahandleAPIError = error else {
+            Issue.record("Expected adahandleAPIError, got \(String(describing: error))")
+            return
+        }
+    }
+}
+
 // MARK: - Helpers
 
 /// A transport that answers every request with the same JSON body.

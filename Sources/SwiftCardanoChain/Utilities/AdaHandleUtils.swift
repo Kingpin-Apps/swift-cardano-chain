@@ -390,15 +390,19 @@ public func tryResolveWithAssetName(
 ///   - policyId: The AdaHandle policy ID
 ///   - network: The Cardano network
 ///   - koios: The Koios client for verification
+///   - handles: The Handles API client, or `nil` to create one for `network`.
 /// - Returns: The resolved bech32 payment address
-/// - Throws: Various ``AdaHandleError`` cases for failures
+/// - Throws: Various ``AdaHandleError`` cases for failures, including
+///   ``AdaHandleError/adahandleAPIError(_:_:)`` when the Handles API answers for
+///   another handle or names an asset that does not encode `handle`.
 public func resolveSubOrVirtualHandle(
     handle: String,
     policyId: String,
     network: SwiftCardanoCore.Network,
-    koios: Koios
+    koios: Koios,
+    handles: Handles? = nil
 ) async throws -> Address {
-    let handles = try createHandlesClient(network: network)
+    let handles = try handles ?? createHandlesClient(network: network)
     
     // Query the Handles API
     let response = try await withRetry() {
@@ -420,37 +424,71 @@ public func resolveSubOrVirtualHandle(
     // Validate the address
     try validatePaymentAddress(adaAddress)
     
-    // Get the asset hex to determine handle type
-    guard let assetHex = handleData.hex else {
-        throw AdaHandleError.adahandleAPIError("Missing hex field in handle data", nil)
-    }
-    
-    // Handle based on asset type
-    if assetHex.hasPrefix(AdaHandleConstants.cip68Prefix) {
+    // Bind the answer to the handle asked for: the asset checked on chain is
+    // derived from `handle`, never taken from the API.
+    let kind = try subHandleAssetKind(handle: handle, name: handleData.name, hex: handleData.hex)
+
+    switch kind {
+    case .cip68(let assetNameHex):
         // CIP-68 sub-handle: verify asset is on address
         try await verifyAssetOnAddress(
-            fingerprint: assetFingerprint(policyId: policyId, assetNameHex: assetHex),
+            fingerprint: assetFingerprint(policyId: policyId, assetNameHex: assetNameHex),
             address: adaAddress,
             koios: koios
         )
         print("Found $subhandle '\(handle)' on Address: \(adaAddress)")
-    } else if assetHex.hasPrefix(AdaHandleConstants.virtualPrefix) {
+    case .virtual(let assetNameHex):
         // Virtual handle: cross-verify with Koios datum
         try await verifyVirtualHandle(
-            fingerprint: assetFingerprint(policyId: policyId, assetNameHex: assetHex),
+            fingerprint: assetFingerprint(policyId: policyId, assetNameHex: assetNameHex),
             expectedAddress: adaAddress,
             network: network,
             koios: koios
         )
         print("This virtual $adahandle '\(handle)' resolves to Address: \(adaAddress)")
-    } else {
-        throw AdaHandleError.adahandleAPIError(
-            "Unknown asset type for handle '\(handle)' - hex: \(assetHex)",
-            nil
-        )
     }
     
     return try Address(from: .string(adaAddress))
+}
+
+/// The kind of a sub or virtual handle's asset, with its asset name derived
+/// from the handle.
+enum SubHandleAssetKind: Equatable {
+    case cip68(String)
+    case virtual(String)
+}
+
+/// Checks a Handles API answer against the handle that was asked for and gives
+/// the asset to verify on chain.
+///
+/// The answer must name `handle`, and its `hex` must be the CIP-68 or virtual
+/// prefix followed by the hex of `handle`; the returned asset name is derived
+/// locally, not taken from the answer.
+///
+/// - Parameters:
+///   - handle: The normalized handle that was requested.
+///   - name: The `name` the API returned.
+///   - hex: The `hex` the API returned.
+/// - Throws: ``AdaHandleError/adahandleAPIError(_:_:)`` when the answer is for
+///   another handle or its asset does not encode `handle`.
+func subHandleAssetKind(handle: String, name: String, hex: String?) throws -> SubHandleAssetKind {
+    guard let hex = hex?.lowercased() else {
+        throw AdaHandleError.adahandleAPIError("Missing hex field in handle data", nil)
+    }
+    guard normalizeHandle(name) == handle else {
+        throw AdaHandleError.adahandleAPIError(
+            "The Handles API returned data for '\(name)', not '\(handle)'", nil)
+    }
+    let nameHex = convertAssetNameToHex(handle)
+    let cip68 = AdaHandleConstants.cip68Prefix + nameHex
+    let virtual = AdaHandleConstants.virtualPrefix + nameHex
+    switch hex {
+    case cip68: return .cip68(cip68)
+    case virtual: return .virtual(virtual)
+    default:
+        throw AdaHandleError.adahandleAPIError(
+            "Asset \(hex) returned for handle '\(handle)' does not encode it", nil)
+    }
 }
 
 // MARK: - Asset Verification
