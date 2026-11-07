@@ -584,7 +584,12 @@ public struct UTxORPCChainContext: ChainContext {
            let era = summaries.last(where: { $0.start.slot <= slot }) {
             let length = era.name.lowercased() == "byron" ? Self.byronEpochLength : shelleyEpochLength
             let slots = slot - era.start.slot
-            return (era.start.epoch + slots / length, slots % length, length)
+            let (epoch, overflow) = era.start.epoch.addingReportingOverflow(slots / length)
+            guard !overflow else {
+                throw CardanoChainError.valueError(
+                    "UTxO RPC era \(era.name) start epoch \(era.start.epoch) is out of range")
+            }
+            return (epoch, slots % length, length)
         }
 
         let byronEpochs = Self.byronTransitionEpoch(for: network)

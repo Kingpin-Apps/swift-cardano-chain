@@ -41,4 +41,19 @@ struct AuditFixesRPCNodeCLITests {
             try await UTxORPCTests.context(chain).utxos(address: try Self.address)
         }
     }
+
+    // MARK: - UTxO RPC era summary arithmetic
+
+    /// An era summary whose start epoch has no room for the epochs since
+    /// fails cleanly from both callers instead of trapping.
+    @Test func anEraStartEpochThatOverflowsThrows() async throws {
+        var chain = FakeUTxORPCChain()
+        chain.tipSlot = 10 * 432_000
+        chain.eraSummaries = [
+            .with { $0.name = "conway"; $0.start = .with { $0.slot = 0; $0.epoch = .max } },
+        ]
+        let context = UTxORPCTests.context(chain, network: .preview)
+        await #expect(throws: CardanoChainError.self) { try await context.epoch() }
+        await #expect(throws: CardanoChainError.self) { try await context.chainTip() }
+    }
 }
