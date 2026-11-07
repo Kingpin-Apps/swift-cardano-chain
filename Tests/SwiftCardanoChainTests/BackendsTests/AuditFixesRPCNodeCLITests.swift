@@ -4,6 +4,13 @@ import SwiftCardanoCore
 import Testing
 import UTxORPC
 
+#if CLIBACKENDS && canImport(Darwin)
+import Command
+import Mockable
+import SwiftCardanoUtils
+import SystemPackage
+#endif
+
 @testable import SwiftCardanoChain
 
 /// Regression tests for the audit findings in the UTxO RPC, node-socket and
@@ -182,6 +189,90 @@ struct AuditFixesRPCNodeCLITests {
         chain.params.protocolVersion = .with { $0.major = 7; $0.minor = 0 }
         let babbage = try await UTxORPCTests.context(chain).protocolParameters()
         #expect(NodeSocketChainContext.era(of: babbage) == .babbage)
+    }
+    #endif
+
+    // MARK: - cardano-cli signed transaction file permissions
+
+    #if CLIBACKENDS && canImport(Darwin)
+    /// What the mock cardano-cli saw of the `--tx-file` it was handed.
+    final class TxFileProbe: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _paths: [String] = []
+        private var _fileModes: [Int] = []
+        private var _directoryModes: [Int] = []
+
+        func record(_ arguments: [String]) {
+            guard let flag = arguments.firstIndex(of: "--tx-file"), flag + 1 < arguments.count else { return }
+            let path = arguments[flag + 1]
+            let fileMode = (try? FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int) ?? -1
+            let directory = (path as NSString).deletingLastPathComponent
+            let directoryMode =
+                (try? FileManager.default.attributesOfItem(atPath: directory)[.posixPermissions] as? Int) ?? -1
+            lock.withLock {
+                _paths.append(path)
+                _fileModes.append(fileMode)
+                _directoryModes.append(directoryMode)
+            }
+        }
+
+        var paths: [String] { lock.withLock { _paths } }
+        var fileModes: [Int] { lock.withLock { _fileModes } }
+        var directoryModes: [Int] { lock.withLock { _directoryModes } }
+    }
+
+    /// The signed transaction is written 0600 inside a 0700 directory, and
+    /// both are gone once the submit returns.
+    @Test func theSignedTransactionFileIsPrivate() async throws {
+        let config = createMockConfig()
+        let runner = createCardaonCLIMockCommandRunner(config: config)
+        let probe = TxFileProbe()
+        let txId = "d1662b24fa9fe985fc2dce47455df399cb2e31e1e1819339e885801cc3578908"
+
+        given(runner)
+            .run(
+                arguments: .value([config.cardano!.cli!.string] + CLICommands.queryTip),
+                environment: .any,
+                workingDirectory: .any
+            )
+            .willReturn(
+                AsyncThrowingStream<CommandEvent, any Error> { continuation in
+                    continuation.yield(.standardOutput([UInt8](CLIResponse.tip100.utf8)))
+                    continuation.finish()
+                }
+            )
+            .run(arguments: .any, environment: .any, workingDirectory: .any)
+            .willProduce { arguments, _, _ in
+                probe.record(arguments)
+                return AsyncThrowingStream<CommandEvent, any Error> { continuation in
+                    continuation.yield(.standardOutput([UInt8](txId.utf8)))
+                    continuation.finish()
+                }
+            }
+
+        let cli = try await CardanoCLI(configuration: config, commandRunner: runner)
+        let chainContext = try await CardanoCliChainContext(
+            nodeConfig: FilePath(configFilePath!),
+            network: .preview,
+            cli: cli
+        )
+        let (_, cbor) = try await UTxORPCTests.mintingChain()
+        _ = try await chainContext.submitTxCBOR(cbor: cbor)
+
+        #expect(!probe.paths.isEmpty)
+        #expect(probe.fileModes.allSatisfy { $0 == 0o600 })
+        #expect(probe.directoryModes.allSatisfy { $0 == 0o700 })
+        for path in probe.paths {
+            #expect(!FileManager.default.fileExists(atPath: path))
+            #expect(!FileManager.default.fileExists(atPath: (path as NSString).deletingLastPathComponent))
+        }
+    }
+
+    @Test func thePrivateWorkDirectoryIsOwnerOnly() throws {
+        let directory = try CardanoCliChainContext.makePrivateWorkDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let mode = try FileManager.default.attributesOfItem(atPath: directory.path)[.posixPermissions] as? Int
+        #expect(mode == 0o700)
     }
     #endif
 }

@@ -513,11 +513,12 @@ public actor CardanoCliChainContext: ChainContext {
     public func submitTxCBOR(cbor: Data) async throws -> String {
         let cborHex = cbor.hexEncodedString()
 
-        // Create a temporary file for the transaction
-        let tempDir = FileManager.default.temporaryDirectory
-        let tempFile = tempDir.appendingPathComponent(UUID().uuidString)
-
         let era = try await self.era() ?? .conway
+
+        // The signed transaction goes in a directory only this user can read.
+        let workDir = try Self.makePrivateWorkDirectory()
+        defer { try? FileManager.default.removeItem(at: workDir) }
+        let tempFile = workDir.appendingPathComponent("tx.signed")
 
         // Write the transaction to the temporary file
         let txJson: [String: Any] = [
@@ -527,13 +528,10 @@ public actor CardanoCliChainContext: ChainContext {
         ]
 
         guard let txData = try? JSONSerialization.data(withJSONObject: txJson, options: []),
-            (try? txData.write(to: tempFile)) != nil
+            FileManager.default.createFile(
+                atPath: tempFile.path, contents: txData, attributes: [.posixPermissions: 0o600])
         else {
             throw CardanoChainError.valueError("Failed to write transaction to temporary file")
-        }
-
-        defer {
-            try? FileManager.default.removeItem(at: tempFile)
         }
 
         // Submit the transaction
@@ -657,17 +655,15 @@ public actor CardanoCliChainContext: ChainContext {
                 "Operational certificate is required for KES period info")
         }
 
-        // Create a temporary file for the opCert
-        let tempDir = FileManager.default.temporaryDirectory
-        let tempOpCertFile = tempDir.appendingPathComponent(UUID().uuidString)
-        let tempQueryFile = tempDir.appendingPathComponent(UUID().uuidString)
+        // The certificate and the query result go in a directory only this
+        // user can read.
+        let workDir = try Self.makePrivateWorkDirectory()
+        defer { try? FileManager.default.removeItem(at: workDir) }
+        let tempOpCertFile = workDir.appendingPathComponent("node.opcert")
+        let tempQueryFile = workDir.appendingPathComponent("kes-period-info.json")
 
         try opCert.save(to: tempOpCertFile.path)
-
-        defer {
-            try? FileManager.default.removeItem(at: tempOpCertFile)
-            try? FileManager.default.removeItem(at: tempQueryFile)
-        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tempOpCertFile.path)
 
         let _ = try await cli.query.kesPeriodInfo(
             arguments: [
@@ -680,6 +676,21 @@ public actor CardanoCliChainContext: ChainContext {
 
         let data = try Data(contentsOf: URL(fileURLWithPath: tempQueryFile.path))
         return try Self.kesPeriodInfo(json: data)
+    }
+
+    /// A new directory under the temporary directory that only the current
+    /// user can open (mode 0700), for files handed to cardano-cli. The caller
+    /// removes it.
+    static func makePrivateWorkDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("swift-cardano-chain-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        } catch {
+            throw CardanoChainError.valueError("Failed to create a private temporary directory: \(error)")
+        }
+        return directory
     }
 
     /// The KES period info in cardano-cli's `query kes-period-info --out-file` JSON.
