@@ -61,6 +61,35 @@ public actor BlockFrostChainContext: ChainContext {
     private var _protocolParametersFetch: Task<ProtocolParameters, Error>?
     private let _network: SwiftCardanoCore.Network
 
+    /// Rows requested per page from Blockfrost's paged list endpoints, the most it serves.
+    static let pageSize = 100
+
+    /// The most pages a paged list is read for. A list longer than this throws
+    /// rather than coming back incomplete.
+    private(set) var maxPages = 1000
+
+    /// Sets ``maxPages``; for tests.
+    func setMaxPages(_ pages: Int) { maxPages = pages }
+
+    /// Every row of a paged Blockfrost list, read `pageSize` at a time from
+    /// page 1 until a page comes back short.
+    ///
+    /// Throws when the list runs past `maxPages`, so a caller never gets a
+    /// partial list it takes for the whole one.
+    private func allPages<T>(
+        _ what: String,
+        _ fetch: (_ count: Int, _ page: Int) async throws -> [T]
+    ) async throws -> [T] {
+        var rows: [T] = []
+        for page in 1...max(maxPages, 1) {
+            let batch = try await fetch(Self.pageSize, page)
+            rows.append(contentsOf: batch)
+            if batch.count < Self.pageSize { return rows }
+        }
+        throw CardanoChainError.blockfrostError(
+            "\(what): more than \(maxPages) pages of \(Self.pageSize); refusing to return a partial list")
+    }
+
     nonisolated public var networkId: NetworkId {
         _network.networkId
     }
@@ -531,15 +560,23 @@ public actor BlockFrostChainContext: ChainContext {
     /// - Parameter address: The address to get the `UTxO`s for.
     /// - Returns: A list of `UTxO`s.
     public func utxos(address: Address) async throws -> [UTxO] {
-        let addressUtxos = try await api.client.getAddressesAddressUtxos(
-            Operations.GetAddressesAddressUtxos.Input(
-                path: Operations.GetAddressesAddressUtxos.Input
-                    .Path(address: address.toBech32())
+        let bech32 = try address.toBech32()
+        let results = try await allPages("Blockfrost UTxOs of \(bech32)") { count, page in
+            let addressUtxos = try await api.client.getAddressesAddressUtxos(
+                Operations.GetAddressesAddressUtxos.Input(
+                    path: Operations.GetAddressesAddressUtxos.Input
+                        .Path(address: bech32),
+                    query: .init(count: count, page: page, order: .asc)
+                )
             )
-        )
+            do {
+                return try addressUtxos.ok.body.json
+            } catch {
+                throw CardanoChainError.blockfrostError("Failed to get UTxOs: \(addressUtxos)")
+            }
+        }
 
         do {
-            let results = try addressUtxos.ok.body.json
             var utxos: [UTxO] = []
 
             for result in results {

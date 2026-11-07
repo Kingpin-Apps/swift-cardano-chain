@@ -70,6 +70,27 @@ private func json(_ text: String) -> Data { Data(text.utf8) }
 
 private let poolBech32 = "pool1pu5jlj4q9w9jlxeu370a3c9myx47md5j5m2str0naunn2q3lkdy"
 
+
+private let testAddress =
+    "addr_test1qp4kux2v7xcg9urqssdffff5p0axz9e3hcc43zz7pcuyle0e20hkwsu2ndpd9dh9anm4jn76ljdz0evj22stzrw9egxqmza5y3"
+
+/// `count` address UTxO rows, output indexes starting at `first`.
+private func utxoRows(_ count: Int, first: Int = 0, assetQuantity: String? = nil) -> Data {
+    let rows = (first..<(first + count)).map { index in
+        let asset = assetQuantity.map {
+            #", {"unit": "b0d07d45fe9514f80213f4020e5a61241458be626841cde717cb38a76e7574636f696e", "quantity": "\#($0)"}"#
+        } ?? ""
+        return """
+            {"address": "\(testAddress)",
+             "tx_hash": "39a7a284c2a0948189dc45dec670211cd4d72f7b66c5726c08d9b3df11e44d58",
+             "tx_index": \(index), "output_index": \(index),
+             "amount": [{"unit": "lovelace", "quantity": "1000000"}\(asset)],
+             "block": "123456", "data_hash": null, "inline_datum": null, "reference_script_hash": null}
+            """
+    }
+    return json("[" + rows.joined(separator: ",") + "]")
+}
+
 // MARK: - Tests
 
 @Suite("Blockfrost audit fixes")
@@ -110,5 +131,45 @@ struct AuditFixesBlockfrostTests {
         await #expect(throws: CardanoChainError.self) {
             _ = try await context.kesPeriodInfo(pool: pool, opCert: nil)
         }
+    }
+
+    // MARK: utxos(address:)
+
+    @Test("utxos(address:) reads every page, 100 at a time in chain order")
+    func utxosPaged() async throws {
+        let transport = ScriptedBlockfrostTransport { operation, request in
+            guard operation == "get/addresses/{address}/utxos" else { return nil }
+            switch queryValue(request, "page") {
+            case "1": return utxoRows(100)
+            case "2": return utxoRows(1, first: 100)
+            default: return json("[]")
+            }
+        }
+        let context = try await blockfrostContext(transport)
+        let utxos = try await context.utxos(address: try Address(from: .string(testAddress)))
+
+        #expect(utxos.count == 101)
+        #expect(Set(utxos.map(\.input.index)).count == 101)
+        let paths = transport.log.paths("get/addresses/{address}/utxos")
+        #expect(paths.count == 2)
+        for (n, path) in paths.enumerated() {
+            let request = HTTPRequest(method: .get, scheme: nil, authority: nil, path: path)
+            #expect(queryValue(request, "count") == "100")
+            #expect(queryValue(request, "page") == "\(n + 1)")
+            #expect(queryValue(request, "order") == "asc")
+        }
+    }
+
+    @Test("utxos(address:) throws rather than truncating past the page cap")
+    func utxosPageCap() async throws {
+        let transport = ScriptedBlockfrostTransport { operation, _ in
+            operation == "get/addresses/{address}/utxos" ? utxoRows(100) : nil
+        }
+        let context = try await blockfrostContext(transport)
+        await context.setMaxPages(2)
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.utxos(address: try Address(from: .string(testAddress)))
+        }
+        #expect(transport.log.paths("get/addresses/{address}/utxos").count == 2)
     }
 }
