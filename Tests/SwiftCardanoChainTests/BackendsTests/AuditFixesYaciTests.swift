@@ -1,3 +1,4 @@
+import BigInt
 import Foundation
 import OpenAPIRuntime
 import SwiftCardanoCore
@@ -184,5 +185,53 @@ struct AuditFixesYaciTests {
         await #expect(throws: CardanoChainError.self) {
             _ = try await context.submitTxCBOR(cbor: Data([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04]))
         }
+    }
+
+    // MARK: - Output quantities
+
+    private static func addressUtxoBody(lovelace: String, token: String) -> String {
+        """
+        [{"tx_hash": "\(YaciMockData.utxoTxHash)", "output_index": 0,
+          "address": "\(YaciMockData.paymentAddress)",
+          "amount": [{"unit": "lovelace", "quantity": "\(lovelace)"},
+                     {"unit": "\(YaciMockData.policyId)\(YaciMockData.assetNameHex)", "quantity": "\(token)"}]}]
+        """
+    }
+
+    static let badQuantities: [(lovelace: String, token: String)] = [
+        ("1000000", "-5"),
+        ("-1000000", "5"),
+        ("1000000", "18446744073709551616"),
+        ("99999999999999999999999", "5"),
+    ]
+
+    @Test("utxos(address:) rejects negative and over-Word64 output quantities", arguments: badQuantities)
+    func utxosBadQuantityThrows(_ amounts: (lovelace: String, token: String)) async throws {
+        let body = Self.addressUtxoBody(lovelace: amounts.lovelace, token: amounts.token)
+        let context = try makeContext(transport: MockYaciTransport(overrides: ["getUtxos_1": body]))
+        let address = try Address(from: .string(YaciMockData.paymentAddress))
+        await #expect(throws: CardanoChainError.self) { _ = try await context.utxos(address: address) }
+    }
+
+    @Test("utxos(address:) accepts the largest Word64 quantity")
+    func utxosMaxQuantity() async throws {
+        let body = Self.addressUtxoBody(lovelace: "1000000", token: String(UInt64.max))
+        let context = try makeContext(transport: MockYaciTransport(overrides: ["getUtxos_1": body]))
+        let utxos = try await context.utxos(address: try Address(from: .string(YaciMockData.paymentAddress)))
+        let policy = ScriptHash(payload: Data(hex: YaciMockData.policyId))
+        let name = try AssetName(payload: Data(hex: YaciMockData.assetNameHex))
+        #expect(utxos.first?.output.amount.multiAsset[policy]?[name] == BigInt(UInt64.max))
+    }
+
+    @Test("utxo(input:) rejects a negative output quantity")
+    func utxoNegativeQuantityThrows() async throws {
+        let body = """
+            {"tx_hash": "\(YaciMockData.utxoTxHash)", "output_index": 0,
+             "owner_addr": "\(YaciMockData.paymentAddress)", "lovelace_amount": 1000000,
+             "amounts": [{"unit": "\(YaciMockData.policyId)\(YaciMockData.assetNameHex)", "quantity": -5}]}
+            """
+        let context = try makeContext(transport: MockYaciTransport(overrides: ["getUtxo": body]))
+        let input = try indexedInput
+        await #expect(throws: CardanoChainError.self) { _ = try await context.utxo(input: input) }
     }
 }

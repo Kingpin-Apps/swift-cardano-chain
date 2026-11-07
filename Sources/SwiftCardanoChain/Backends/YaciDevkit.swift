@@ -674,7 +674,7 @@ public actor YaciDevkitChainContext: ChainContext {
             )
             let units: [(unit: String, quantity: BigInt)] = try (row.amount ?? []).compactMap { item in
                 guard let quantity = try item.quantity.map({
-                    try LedgerValues.bigInt(text: $0, "Yaci quantity")
+                    try LedgerValues.outputQuantity(text: $0, "Yaci quantity")
                 }) else { return nil }
                 if let unit = item.unit, !unit.isEmpty { return (unit, quantity) }
                 guard let policy = item.policyId else { return nil }
@@ -736,8 +736,8 @@ public actor YaciDevkitChainContext: ChainContext {
             throw CardanoChainError.yaciDevkitError("Yaci UTxO \(txHash)#\(index) has no owner address")
         }
 
-        // Yaci's client reads these quantities as Int, so one above Int.max
-        // cannot arrive here.
+        // Yaci's client decodes these quantities as UInt64 (its `LedgerUInt64`), so a negative
+        // amount or one above a Word64 fails to decode rather than arriving here.
         let units: [(unit: String, quantity: BigInt)] = (row.amounts ?? []).compactMap { item in
             guard let quantity = item.quantity.map({ BigInt($0) }) else { return nil }
             if let unit = item.unit, !unit.isEmpty { return (unit, quantity) }
