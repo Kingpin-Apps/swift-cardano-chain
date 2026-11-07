@@ -169,7 +169,9 @@ the cached genesis parameters and the system clock, and takes the era from the t
 ### Transactions Already on Chain
 
 ``ChainContext/transactionCBOR(hash:)`` returns a confirmed transaction's bytes, and
-`transaction(hash:)` decodes them and checks the id. Backends that only see the live ledger —
+`transaction(hash:)` decodes them and checks what the bytes can prove: the id, that the
+auxiliary data is the data the body commits to, and that every vkey witness signs the id. The
+`valid` flag is the backend's word, not something the bytes bind. Backends that only see the live ledger —
 a node, Ogmios, Yaci Store — cannot look transactions up and throw
 ``CardanoChainError/notImplemented(_:)``.
 

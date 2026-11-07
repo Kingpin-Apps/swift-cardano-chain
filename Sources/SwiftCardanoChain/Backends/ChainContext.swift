@@ -218,8 +218,20 @@ public extension ChainContext {
         return try await evaluateTxCBOR(cbor: tx.toCBORData())
     }
 
-    /// A transaction already on chain, decoded, and checked to be the one asked
-    /// for: its id is the hash of the bytes the backend returned.
+    /// A transaction already on chain, decoded, and checked against the id asked for.
+    ///
+    /// The checks are what the transaction's own bytes can prove:
+    /// - its id, the hash of the body, is `hash`;
+    /// - its auxiliary data hashes to the body's `auxiliaryDataHash`, and is
+    ///   absent when the body commits to none;
+    /// - every vkey witness is a valid signature over the id.
+    ///
+    /// The `valid` flag is not covered by the id or any witness: it is what the
+    /// backend asserts about phase-two validation. Bootstrap witnesses are not
+    /// checked, and a witness the backend dropped cannot be detected.
+    ///
+    /// - Throws: ``CardanoChainError/valueError(_:)`` when the bytes do not decode
+    ///   or fail one of the checks.
     func transaction(hash: TransactionId) async throws -> Transaction {
         let cbor = try await transactionCBOR(hash: hash)
         let transaction: Transaction
@@ -232,6 +244,26 @@ public extension ChainContext {
             throw CardanoChainError.valueError(
                 "The backend returned transaction \(transaction.id?.description ?? "?") for \(hash)"
             )
+        }
+        let committed = transaction.transactionBody.auxiliaryDataHash
+        let actual: AuxiliaryDataHash?
+        do {
+            actual = try transaction.auxiliaryDataHash()
+        } catch {
+            throw CardanoChainError.valueError("The auxiliary data of transaction \(hash) did not hash: \(error)")
+        }
+        guard committed == actual else {
+            throw CardanoChainError.valueError(
+                "The backend returned auxiliary data for transaction \(hash) that its body does not commit to"
+            )
+        }
+        for witness in transaction.transactionWitnessSet.vkeyWitnesses?.asList ?? [] {
+            let signed = (try? witness.vkey.verify(signature: witness.signature, data: hash.payload)) ?? false
+            guard signed else {
+                throw CardanoChainError.valueError(
+                    "The backend returned a vkey witness for transaction \(hash) that does not sign it"
+                )
+            }
         }
         return transaction
     }
