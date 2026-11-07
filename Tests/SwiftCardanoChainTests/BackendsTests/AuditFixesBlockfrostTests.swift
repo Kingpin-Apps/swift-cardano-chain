@@ -380,4 +380,56 @@ struct AuditFixesBlockfrostTests {
             _ = try await context.submitTxCBOR(cbor: Data(hex: "deadbeef01020304"))
         }
     }
+
+    // MARK: evaluateTxCBOR
+
+    static let evaluationResult = #"{"EvaluationResult": {"spend:0": {"memory": 1700, "steps": 476468}}}"#
+
+    @Test("evaluateTxCBOR reads an EvaluationResult under result or at the top level", arguments: [
+        #"{"type": "jsonwsp/response", "version": "1.0", "servicename": "ogmios", "methodname": "EvaluateTx", "result": \#(evaluationResult)}"#,
+        evaluationResult,
+    ])
+    func evaluateResult(_ body: String) async throws {
+        let transport = ScriptedBlockfrostTransport { operation, _ in
+            operation == "post/utils/txs/evaluate" ? json(body) : nil
+        }
+        let context = try await blockfrostContext(transport)
+        let units = try await context.evaluateTxCBOR(cbor: Data(hex: signedTxHex))
+        let key = try LedgerValues.redeemerKey("spend:0", "test")
+        #expect(units.count == 1)
+        #expect(units[key]?.mem == 1700)
+        #expect(units[key]?.steps == 476468)
+    }
+
+    @Test("evaluateTxCBOR throws on an EvaluationFailure", arguments: [
+        #"{"type": "jsonwsp/response", "result": {"EvaluationFailure": {"ScriptFailures": {"spend:0": [{"validatorFailed": {"error": "boom"}}]}}}}"#,
+        #"{"EvaluationFailure": {"ScriptFailures": {}}}"#,
+    ])
+    func evaluateFailure(_ body: String) async throws {
+        let transport = ScriptedBlockfrostTransport { operation, _ in
+            operation == "post/utils/txs/evaluate" ? json(body) : nil
+        }
+        let context = try await blockfrostContext(transport)
+        await #expect {
+            _ = try await context.evaluateTxCBOR(cbor: Data(hex: signedTxHex))
+        } throws: { error in
+            guard case .transactionFailed = error as? CardanoChainError else { return false }
+            return true
+        }
+    }
+
+    @Test("evaluateTxCBOR throws on a response that is not an evaluation result", arguments: [
+        #"{"type": "jsonwsp/fault", "fault": {"code": "client", "string": "bad"}}"#,
+        #"{}"#,
+        #"{"result": {"EvaluationResult": {"spend:0": "lots"}}}"#,
+    ])
+    func evaluateUnknownShape(_ body: String) async throws {
+        let transport = ScriptedBlockfrostTransport { operation, _ in
+            operation == "post/utils/txs/evaluate" ? json(body) : nil
+        }
+        let context = try await blockfrostContext(transport)
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.evaluateTxCBOR(cbor: Data(hex: signedTxHex))
+        }
+    }
 }

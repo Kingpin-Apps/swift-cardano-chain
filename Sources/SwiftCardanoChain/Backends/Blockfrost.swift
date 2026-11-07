@@ -762,7 +762,8 @@ public actor BlockFrostChainContext: ChainContext {
     /// Evaluate execution units of a transaction.
     /// - Parameter cbor: The serialized transaction to be evaluated.
     /// - Returns: A dictionary mapping redeemer strings to execution units.
-    /// - Throws: `CardanoChainError.blockfrostError` if the evaluation fails.
+    /// - Throws: `CardanoChainError.transactionFailed` if a script fails, and
+    ///   `CardanoChainError.blockfrostError` if the response is not an evaluation result.
     public func evaluateTxCBOR(cbor: Data) async throws -> [String: ExecutionUnits] {
         let result = try await api.client.postUtilsTxsEvaluate(
             Operations.PostUtilsTxsEvaluate.Input(
@@ -771,28 +772,37 @@ public actor BlockFrostChainContext: ChainContext {
             )
         )
 
-        var returnVal: [String: ExecutionUnits] = [:]
-
+        let body: [String: (any Sendable)?]
         do {
-            let evaluationResult = try result.ok.body.json.additionalProperties.value
-
-            if let evaluationResult = evaluationResult["EvaluationResult"]
-                as? [String: [String: Int]]
-            {
-                for (key, value) in evaluationResult {
-                    // Ogmios v5 purpose names, keyed the way the transaction builder looks them up.
-                    returnVal[try LedgerValues.redeemerKey(key, "Blockfrost evaluation key")] = ExecutionUnits(
-                        mem: try LedgerValues.required(value["memory"], "Blockfrost evaluation \(key) memory")
-                            .checked("Blockfrost evaluation \(key) memory"),
-                        steps: try LedgerValues.required(value["steps"], "Blockfrost evaluation \(key) steps")
-                            .checked("Blockfrost evaluation \(key) steps")
-                    )
-                }
-            }
-        } catch let error as CardanoChainError {
-            throw error
+            body = try result.ok.body.json.additionalProperties.value
         } catch {
             throw CardanoChainError.blockfrostError("Failed to evaluate TxCBOR: \(result)")
+        }
+
+        // Blockfrost answers with Ogmios v5's JSON-WSP envelope, the outcome under
+        // `result`; accept the outcome at the top level too. Anything but an
+        // `EvaluationResult` is a failure, never an empty success.
+        let outcome = (body["result"] as? [String: (any Sendable)?]) ?? body
+        if let failure = outcome["EvaluationFailure"] {
+            throw CardanoChainError.transactionFailed(
+                "Blockfrost evaluation failed: \(String(describing: failure))")
+        }
+        guard let evaluationResult = outcome["EvaluationResult"] as? [String: (any Sendable)?] else {
+            throw CardanoChainError.blockfrostError("Unexpected Blockfrost evaluation response: \(body)")
+        }
+
+        var returnVal: [String: ExecutionUnits] = [:]
+        for (key, entry) in evaluationResult {
+            guard let value = entry as? [String: Int] else {
+                throw CardanoChainError.blockfrostError("Unreadable Blockfrost evaluation \(key): \(String(describing: entry))")
+            }
+            // Ogmios v5 purpose names, keyed the way the transaction builder looks them up.
+            returnVal[try LedgerValues.redeemerKey(key, "Blockfrost evaluation key")] = ExecutionUnits(
+                mem: try LedgerValues.required(value["memory"], "Blockfrost evaluation \(key) memory")
+                    .checked("Blockfrost evaluation \(key) memory"),
+                steps: try LedgerValues.required(value["steps"], "Blockfrost evaluation \(key) steps")
+                    .checked("Blockfrost evaluation \(key) steps")
+            )
         }
         return returnVal
     }
