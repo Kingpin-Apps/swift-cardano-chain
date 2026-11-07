@@ -1,3 +1,59 @@
+## 0.17.0 (2026-11-07)
+
+### Feat
+
+- add helpers for output quantities, protocol eras, op-cert counters and submitted tx ids
+
+### Fix
+
+- derive the Koios era from the protocol version on every network
+- reject Koios output token quantities outside Word64
+- throw on failed or unreadable Koios evaluations instead of returning no budgets
+- bind the Koios submitted tx id to the submitted CBOR
+- throw on a Koios op-cert counter with no successor
+- return only the requested output from Koios and Kupo utxo(input:)
+- check Kupo datums and native scripts against their hashes
+- reject Kupo asset units with no policy id instead of trapping
+- write cardano-cli temp files into a private per-call directory
+- take the node-socket and UTxO RPC fallback era from the protocol version
+- throw on an operational certificate counter with no successor in node-socket and cardano-cli
+- derive the UTxO RPC submitted transaction id from the submitted CBOR
+- bind UTxO RPC and node-socket utxo lookups to the requested input
+- report a UTxO RPC era start epoch that overflows instead of trapping
+- stop UTxO RPC SearchUtxos paging on repeated tokens, empty pages and a page cap
+- check Yaci native reference scripts against their hash
+- reject negative and over-Word64 Yaci output quantities
+- bind the Yaci submitted tx id to the submitted transaction
+- throw on a Yaci op-cert counter with no successor
+- order Yaci certificates by slot, tx index and cert index
+- throw when the Yaci stake account endpoint fails instead of reporting unregistered
+- throw on Yaci utxo(input:) error statuses instead of reporting not found
+- derive the Blockfrost era from the protocol version
+- check a Blockfrost native script against the requested script hash
+- reject Blockfrost output asset quantities outside Word64
+- throw on a Blockfrost evaluation failure instead of returning no units
+- bind the Blockfrost submitted tx id to the submitted CBOR
+- honour strict in Blockfrost stakePoolInfo(poolId:strict:)
+- keep only each voter's latest vote in Blockfrost govActionVotes
+- page Blockfrost governance votes, proposals and treasury withdrawals
+- page Blockfrost utxos(address:) and throw past the page cap
+- throw on an op-cert counter overflow in Blockfrost kesPeriodInfo
+- throw when a Blockfrost pool has never minted a block in kesPeriodInfo
+- derive the Ogmios era from the protocol version
+- derive the Ogmios submitted transaction id from the submitted bytes
+- honour strict in Ogmios stakePoolInfo
+- throw on an Ogmios op-cert counter with no successor
+- return only the Ogmios UTxO for the requested input
+- query Ogmios script stake credentials under scripts and bind summaries to the credential
+- build Ogmios registered DRep delegations from their hex hash
+- check the Ogmios reward account balance fits Int64
+- decode Ogmios native reference scripts from their cbor
+- read Ogmios inline datums as Plutus data
+- bind sub and virtual handle answers to the requested handle
+- make the default strict stakePoolInfo throw notImplemented
+- throw when local evaluation has a failed redeemer
+- bind auxiliary data and vkey witnesses in transaction(hash:)
+
 ## 0.16.3 (2026-11-07)
 
 ### Fix
