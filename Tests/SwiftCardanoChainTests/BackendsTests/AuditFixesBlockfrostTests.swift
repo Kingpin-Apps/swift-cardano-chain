@@ -91,4 +91,24 @@ struct AuditFixesBlockfrostTests {
             return true
         }
     }
+
+    @Test("kesPeriodInfo throws instead of trapping on an Int.max op-cert counter")
+    func kesPeriodInfoCounterOverflow() async throws {
+        let transport = ScriptedBlockfrostTransport { operation, _ in
+            guard operation == "get/blocks/{hash_or_number}" else { return nil }
+            return try JSONEncoder().encode(
+                Components.Schemas.BlockContent(
+                    time: 1, height: 1, hash: "abcd", slot: 1, epoch: 1, epochSlot: 1,
+                    slotLeader: poolBech32, size: 1, txCount: 0, output: "0", fees: "0",
+                    blockVrf: "vrf_vk1test", opCertCounter: "\(Int.max)",
+                    previousBlock: nil, nextBlock: nil, confirmations: 1
+                )
+            )
+        }
+        let context = try await blockfrostContext(transport)
+        let pool = try PoolOperator(from: poolBech32)
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.kesPeriodInfo(pool: pool, opCert: nil)
+        }
+    }
 }

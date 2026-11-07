@@ -889,7 +889,7 @@ public actor BlockFrostChainContext: ChainContext {
         }
 
         let onChainOpCertCount: Int = try LedgerValues.integer(text: opCertCounter, "Blockfrost op_cert_counter")
-        let nextChainOpCertCount = onChainOpCertCount + 1
+        let nextChainOpCertCount = try LedgerValues.nextOpCertCount(after: onChainOpCertCount, "Blockfrost op_cert_counter")
 
         if let opCert = opCert {
             let onDiskOpCertCount: Int = try opCert.sequenceNumber.checked("operational certificate sequence number")
