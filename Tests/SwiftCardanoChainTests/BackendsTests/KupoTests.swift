@@ -12,7 +12,8 @@ struct KupoTests {
     static let address =
         "addr_test1qp4kux2v7xcg9urqssdffff5p0axz9e3hcc43zz7pcuyle0e20hkwsu2ndpd9dh9anm4jn76ljdz0evj22stzrw9egxqmza5y3"
     static let policy = String(repeating: "cd", count: 28)
-    static let datumHash = String(repeating: "ef", count: 32)
+    /// The hash of the datum `d87980` (`Constr 0 []`), which the fixtures serve.
+    static let datumHash = "923918e403bf43c34b4ef6b48eb2ee04babed17320d8d1b9ff9ad086e86f44ec"
     /// A native script and a Plutus V1 script from Kupo's API reference.
     static let nativeHex = "8201838200581c3c07030e36bfffe67e2e2ec09e5293d384637cd2f004356ef320f3fe8204186482051896"
     static let plutusWrappedHex = "4d01000033222220051200120011"
@@ -76,7 +77,7 @@ struct KupoTests {
                     index: 2, datumType: "inline", datum: nil, scriptHash: plutusHash, script: nil, spent: false
                 ) + "]"
             ),
-            "/datums/\(datumHash)": .init(body: #"{"datum": "d87a80"}"#),
+            "/datums/\(datumHash)": .init(body: #"{"datum": "d87980"}"#),
             "/scripts/\(plutusHash)": .init(body: #"{"language": "plutus:v1", "script": "\#(plutusFlatHex)"}"#),
         ])
     }
@@ -159,7 +160,7 @@ struct KupoTests {
     func datumsAndScriptsByHash() async throws {
         let context = Self.context(try Self.transport())
         let known = try await context.datumCBOR(hash: DatumHash(payload: Data(hex: Self.datumHash)))
-        #expect(known == Data(hexString: "d87a80"))
+        #expect(known == Data(hexString: "d87980"))
         let script = try await context.script(hash: ScriptHash(payload: Data(hex: try Self.plutusHash())))
         #expect(script != nil)
         #expect(try await context.datum(hash: DatumHash(payload: Data(hex: String(repeating: "99", count: 32)))) == nil)

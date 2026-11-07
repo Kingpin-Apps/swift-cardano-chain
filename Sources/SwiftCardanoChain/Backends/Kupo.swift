@@ -267,7 +267,7 @@ public struct KupoChainContext: ChainContext {
         switch response {
         case .ok(let ok):
             guard case .Datum(let datum) = try ok.body.applicationJsonCharsetUtf8 else { return nil }
-            return try LedgerValues.hexBytes(datum.datum, "Kupo datum \(hex)")
+            return try Self.checkedDatum(LedgerValues.hexBytes(datum.datum, "Kupo datum \(hex)"), hash: hex)
         case .undocumented(statusCode: 404, _):
             return nil
         default:
@@ -327,7 +327,9 @@ public struct KupoChainContext: ChainContext {
         var datumOption: DatumOption?
         if case .case1(let hash?)? = match.datumHash {
             if match.datumType == .inline {
-                var cbor = try match.datum.map { try LedgerValues.hexBytes($0, "Kupo inline datum") }
+                var cbor = try match.datum.map {
+                    try Self.checkedDatum(LedgerValues.hexBytes($0, "Kupo inline datum"), hash: hash)
+                }
                 if cbor == nil { cbor = try await datumCBOR(hex: hash) }
                 guard let cbor else {
                     throw CardanoChainError.valueError("Inline datum \(hash) of \(reference) is not known to Kupo")
@@ -361,6 +363,21 @@ public struct KupoChainContext: ChainContext {
         return UTxO(input: input, output: output)
     }
 
+    /// Datum bytes Kupo returned, checked against the hash they were listed or
+    /// requested under: Blake2b-256 of the exact bytes must equal `hex`.
+    static func checkedDatum(_ bytes: Data, hash hex: String) throws -> Data {
+        let actual: String
+        do {
+            actual = try RawPlutusData.fromCBOR(data: bytes).hash().payload.toHex
+        } catch {
+            throw CardanoChainError.valueError("Kupo datum \(hex) is not Plutus data: \(error)")
+        }
+        guard actual == hex.lowercased() else {
+            throw CardanoChainError.valueError("Kupo datum listed as \(hex) hashes to \(actual)")
+        }
+        return bytes
+    }
+
     /// A script Kupo returned, checked against the hash it was listed under.
     ///
     /// Plutus scripts are held with one layer of CBOR byte-string wrapping, and
@@ -378,7 +395,11 @@ public struct KupoChainContext: ChainContext {
             }
         }
         if script.language == .native {
-            return .nativeScript(try NativeScript.fromCBOR(data: bytes))
+            let type = ScriptType.nativeScript(try NativeScript.fromCBOR(data: bytes))
+            guard try SwiftCardanoCore.scriptHash(script: type).payload.toHex == hash.lowercased() else {
+                throw CardanoChainError.valueError("Script \(hash) (native) does not hash to \(hash)")
+            }
+            return type
         }
         var candidates = [bytes]
         if case .bytes(let inner)? = try? Primitive.fromCBOR(data: bytes) { candidates.append(inner) }
