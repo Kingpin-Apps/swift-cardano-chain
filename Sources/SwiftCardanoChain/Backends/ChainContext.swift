@@ -384,11 +384,21 @@ public extension ChainContext {
         throw CardanoChainError.notImplemented("stakePoolInfo(poolId:) is not implemented for \(Self.self).")
     }
 
-    /// Default: backends that don't fetch off-chain metadata have nothing to verify,
-    /// so `strict` is ignored and the single-argument overload is used. Backends that
-    /// do fetch metadata (e.g. `CardanoCliChainContext`) override this.
+    /// Default: the single-argument overload when `strict` is `false`.
+    ///
+    /// A strict lookup promises that the pool's off-chain metadata was downloaded
+    /// and its hash verified, which the single-argument overload does not do, so
+    /// the default throws ``CardanoChainError/notImplemented(_:)`` when `strict`
+    /// is `true` rather than return unverified metadata. Backends that verify
+    /// metadata (Koios, cardano-cli, Yaci DevKit) override this, and Kupo and
+    /// UTxO RPC forward it to their wrapped context.
     func stakePoolInfo(poolId: String, strict: Bool) async throws -> StakePoolInfo {
-        try await stakePoolInfo(poolId: poolId)
+        guard !strict else {
+            throw CardanoChainError.notImplemented(
+                "stakePoolInfo(poolId:strict:) with strict verification is not implemented for \(Self.self)."
+            )
+        }
+        return try await stakePoolInfo(poolId: poolId)
     }
 
     func treasury() async throws -> Coin {

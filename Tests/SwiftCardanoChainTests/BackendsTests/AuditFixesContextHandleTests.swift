@@ -165,6 +165,38 @@ struct LocalEvaluationFailureTests {
     }
 }
 
+// MARK: - stakePoolInfo(poolId:strict:) default
+
+@Suite("The default strict stake-pool lookup fails closed")
+struct StrictStakePoolDefaultTests {
+    @Test("strict: true throws notImplemented instead of returning unverified metadata")
+    func strictThrowsNotImplemented() async throws {
+        let context = ServingChainContext(cbor: Data())
+        let error = await #expect(throws: CardanoChainError.self) {
+            _ = try await context.stakePoolInfo(poolId: "pool1", strict: true)
+        }
+        guard case .notImplemented = error else {
+            Issue.record("Expected notImplemented, got \(String(describing: error))")
+            return
+        }
+        #expect(await context.oneArgumentCalls == 0)
+    }
+
+    @Test("strict: false still uses the single-argument lookup")
+    func lenientUsesSingleArgument() async throws {
+        let context = ServingChainContext(cbor: Data())
+        let error = await #expect(throws: CardanoChainError.self) {
+            _ = try await context.stakePoolInfo(poolId: "pool1", strict: false)
+        }
+        guard case .valueError(let message) = error else {
+            Issue.record("Expected the single-argument overload's error, got \(String(describing: error))")
+            return
+        }
+        #expect(message == ServingChainContext.oneArgumentMessage)
+        #expect(await context.oneArgumentCalls == 1)
+    }
+}
+
 // MARK: - Helpers
 
 /// A transport that answers every request with the same JSON body.
