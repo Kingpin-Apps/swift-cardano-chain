@@ -526,7 +526,7 @@ public actor KoiosChainContext: ChainContext {
                         if multiAssets[policyId] == nil {
                             multiAssets[policyId] = Asset([:])
                         }
-                        multiAssets[policyId]?[assetName] = try LedgerValues.bigInt(text: quantityStr, "Koios asset quantity")
+                        multiAssets[policyId]?[assetName] = try LedgerValues.outputQuantity(text: quantityStr, "Koios asset quantity")
                     }
                 }
 
@@ -640,7 +640,7 @@ public actor KoiosChainContext: ChainContext {
                     if multiAssets[policyId] == nil {
                         multiAssets[policyId] = Asset([:])
                     }
-                    multiAssets[policyId]?[assetName] = try LedgerValues.bigInt(text: quantityStr, "Koios asset quantity")
+                    multiAssets[policyId]?[assetName] = try LedgerValues.outputQuantity(text: quantityStr, "Koios asset quantity")
                 }
             }
 

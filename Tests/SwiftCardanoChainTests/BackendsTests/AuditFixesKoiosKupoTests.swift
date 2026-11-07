@@ -242,5 +242,29 @@ struct AuditFixesKoiosTests {
         #expect(units.count == 1)
         #expect(units.values.first == ExecutionUnits(mem: 1_000_000, steps: 500_000_000))
     }
+
+    // MARK: Output token quantities
+
+    @Test("An output token quantity that is negative or above UInt64.max is refused",
+          arguments: ["-1", "18446744073709551616"])
+    func outOfRangeQuantity(quantity: String) async throws {
+        let row = Self.utxoRow(index: 0, quantity: quantity)
+        let byAddress = try await Self.context(["address_utxos": "[\(row)]"])
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await byAddress.utxos(address: try Address(from: .string(KupoTests.address)))
+        }
+        let byInput = try await Self.context(["utxo_info": "[\(row)]"])
+        let input = TransactionInput(transactionId: try TransactionId(from: .string(Self.txHash)), index: 0)
+        await #expect(throws: CardanoChainError.self) { _ = try await byInput.utxo(input: input) }
+    }
+
+    @Test("An output token quantity of UInt64.max survives exactly")
+    func maxQuantity() async throws {
+        let context = try await Self.context(["utxo_info": "[\(Self.utxoRow(index: 0, quantity: "18446744073709551615"))]"])
+        let input = TransactionInput(transactionId: try TransactionId(from: .string(Self.txHash)), index: 0)
+        let (utxo, _) = try #require(try await context.utxo(input: input))
+        let assets = try #require(utxo.output.amount.multiAsset.data.values.first)
+        #expect(assets.data.values.first == BigInt(UInt64.max))
+    }
 }
 
