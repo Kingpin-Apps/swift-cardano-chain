@@ -1612,9 +1612,26 @@ public actor BlockFrostChainContext: ChainContext {
             ).ok.body.json
         }
 
+        // The endpoint is the vote history, in chain order: a voter who votes
+        // again replaces their earlier vote. Each voter keeps the place of their
+        // first vote and the value of their last.
         var committeeVotes: [SwiftCardanoNetwork.CommitteeVote] = []
         var dRepVotes: [SwiftCardanoNetwork.DRepVote] = []
         var stakePoolVotes: [SwiftCardanoNetwork.StakePoolVote] = []
+        var committeeIndex: [CommitteeHotCredential: Int] = [:]
+        var dRepIndex: [DRepCredential: Int] = [:]
+        var stakePoolIndex: [PoolOperator: Int] = [:]
+
+        func cast<Voter: Hashable, Cast>(
+            _ voter: Voter, _ cast: Cast, into votes: inout [Cast], index: inout [Voter: Int]
+        ) {
+            if let position = index[voter] {
+                votes[position] = cast
+            } else {
+                index[voter] = votes.count
+                votes.append(cast)
+            }
+        }
 
         for row in voteRows {
             let vote: Vote
@@ -1627,7 +1644,7 @@ public actor BlockFrostChainContext: ChainContext {
             switch row.voterRole {
             case .constitutionalCommittee:
                 if let cred = try? CommitteeHotCredential(from: row.voter) {
-                    committeeVotes.append(.init(credential: cred, vote: vote))
+                    cast(cred, .init(credential: cred, vote: vote), into: &committeeVotes, index: &committeeIndex)
                 }
             case .drep:
                 if let drep = try? DRep(from: row.voter) {
@@ -1640,10 +1657,11 @@ public actor BlockFrostChainContext: ChainContext {
                     case .alwaysAbstain, .alwaysNoConfidence:
                         continue
                     }
-                    dRepVotes.append(.init(credential: cred, vote: vote))
+                    cast(cred, .init(credential: cred, vote: vote), into: &dRepVotes, index: &dRepIndex)
                 }
             case .spo:
-                stakePoolVotes.append(.init(poolOperator: try PoolOperator(from: .string(row.voter)), vote: vote))
+                let pool = try PoolOperator(from: .string(row.voter))
+                cast(pool, .init(poolOperator: pool, vote: vote), into: &stakePoolVotes, index: &stakePoolIndex)
             }
         }
 

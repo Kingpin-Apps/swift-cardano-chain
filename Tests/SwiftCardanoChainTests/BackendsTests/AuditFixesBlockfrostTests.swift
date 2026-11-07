@@ -288,4 +288,31 @@ struct AuditFixesBlockfrostTests {
         #expect(action.withdrawals.count == 101)
         expectPaged(transport, operation, pages: 2)
     }
+
+    @Test("govActionVotes keeps only each voter's latest vote")
+    func govActionVotesLatestPerVoter() async throws {
+        let operation = "get/governance/proposals/{tx_hash}/{cert_index}/votes"
+        let cc1 = CommitteeHotCredential(credential: .verificationKeyHash(VerificationKeyHash(payload: hash28(1))))
+        let cc2 = CommitteeHotCredential(credential: .verificationKeyHash(VerificationKeyHash(payload: hash28(2))))
+        let drep = DRep(credential: .verificationKeyHash(VerificationKeyHash(payload: hash28(3))))
+        let rows: [(String, String, String)] = [
+            ("constitutional_committee", try cc1.toBech32(), "yes"),
+            ("drep", try drep.toBech32(), "yes"),
+            ("spo", try poolId(4), "yes"),
+            ("constitutional_committee", try cc2.toBech32(), "abstain"),
+            ("constitutional_committee", try cc1.toBech32(), "no"),
+            ("drep", try drep.toBech32(), "abstain"),
+            ("spo", try poolId(4), "no"),
+        ]
+        let transport = ScriptedBlockfrostTransport { op, _ in op == operation ? voteRows(rows) : nil }
+        let context = try await blockfrostContext(transport)
+        let votes = try await context.govActionVotes(govActionID: proposalID)
+
+        #expect(votes.committeeVotes.map(\.credential) == [cc1, cc2])
+        #expect(votes.committeeVotes.map(\.vote) == [.no, .abstain])
+        #expect(votes.dRepVotes.count == 1)
+        #expect(votes.dRepVotes.first?.vote == .abstain)
+        #expect(votes.stakePoolVotes.count == 1)
+        #expect(votes.stakePoolVotes.first?.vote == Vote.no)
+    }
 }
