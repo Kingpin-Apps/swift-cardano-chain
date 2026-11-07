@@ -842,8 +842,19 @@ public actor YaciDevkitChainContext: ChainContext {
             }
             // `NativeScript.fromJSON` is the entry point that understands the `{"type": "sig",
             // …}` shape; decoding the type directly goes through its CBOR representation instead.
-            return .nativeScript(try NativeScript.fromJSON(text))
+            return try Self.nativeScript(json: text, expectedHash: scriptHash)
         }
+    }
+
+    /// Build a native script from its JSON, checking that it hashes to `expectedHash`.
+    static func nativeScript(json text: String, expectedHash: String) throws -> ScriptType {
+        let script = ScriptType.nativeScript(try NativeScript.fromJSON(text))
+        let actual = try SwiftCardanoCore.scriptHash(script: script).payload.toHex.lowercased()
+        guard actual == expectedHash.lowercased() else {
+            throw CardanoChainError.valueError(
+                "Yaci native script \(expectedHash) hashes to \(actual), not the requested hash.")
+        }
+        return script
     }
 
     /// Build a Plutus script whose hash matches `expectedHash`, unwrapping one CBOR byte-string

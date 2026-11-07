@@ -1,6 +1,7 @@
 import Foundation
 import HTTPTypes
 import OpenAPIRuntime
+import SwiftCardanoCore
 import SwiftYaciAPI
 
 @testable import SwiftCardanoChain
@@ -39,7 +40,13 @@ enum YaciMockData {
     static let dataHash = "9e1199a988ba72ffd6e9c269cadb3b53b5f360ff99f112d9b2ee30c4d74ad88b"
     /// CBOR for the PlutusData integer 42.
     static let inlineDatumHex = "182a"
-    static let nativeScriptHash = "33333333333333333333333333333333333333333333333333333333"
+    /// The native script the mock serves as JSON: a single signature by the committee hot key.
+    static let nativeScriptJSON = #"{"type": "sig", "keyHash": "\#(ccHotHex)"}"#
+    /// The hash of ``nativeScriptJSON``, which the mock serves it under.
+    static let nativeScriptHash: String = {
+        let script = try! NativeScript.fromJSON(nativeScriptJSON)
+        return try! scriptHash(script: .nativeScript(script)).payload.toHex
+    }()
     static let vrfKeyHash = "5b8b5ffbb4f9a1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f7081920"
 
     static let proposalTxHash = "2dd15e0ef6e6a17841cb9541c27724072ce4d4b79b91e58432fbaa32d9572531"
@@ -271,7 +278,7 @@ struct MockYaciTransport: ClientTransport {
             return json(#"{"cbor": "\#(script.cbor)"}"#)
 
         case "getScriptJsonByHash":
-            return json(#"{"json": {"type": "sig", "keyHash": "\#(YaciMockData.ccHotHex)"}}"#)
+            return json(#"{"json": \#(YaciMockData.nativeScriptJSON)}"#)
 
         case "submitTx_1":
             guard let body, let data = try? await Data(collecting: body, upTo: 1024 * 1024),

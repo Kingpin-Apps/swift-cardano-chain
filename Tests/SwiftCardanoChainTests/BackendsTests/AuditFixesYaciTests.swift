@@ -234,4 +234,29 @@ struct AuditFixesYaciTests {
         let input = try indexedInput
         await #expect(throws: CardanoChainError.self) { _ = try await context.utxo(input: input) }
     }
+
+    // MARK: - Native reference script hash
+
+    @Test("A native reference script that does not hash to its listed hash is rejected")
+    func nativeScriptHashMismatchThrows() async throws {
+        let wrongHash = String(repeating: "33", count: 28)
+        let transport = MockYaciTransport(referenceScript: (hash: wrongHash, type: "timelock", cbor: ""))
+        let context = try makeContext(transport: transport)
+        let address = try Address(from: .string(YaciMockData.paymentAddress))
+        await #expect(throws: CardanoChainError.self) { _ = try await context.utxos(address: address) }
+    }
+
+    @Test("A native script is accepted only under its own hash")
+    func nativeScriptHashCheck() throws {
+        let script = try YaciDevkitChainContext.nativeScript(
+            json: YaciMockData.nativeScriptJSON, expectedHash: YaciMockData.nativeScriptHash.uppercased())
+        guard case .nativeScript = script else {
+            Issue.record("Expected a native script")
+            return
+        }
+        #expect(throws: CardanoChainError.self) {
+            _ = try YaciDevkitChainContext.nativeScript(
+                json: YaciMockData.nativeScriptJSON, expectedHash: String(repeating: "ab", count: 28))
+        }
+    }
 }
