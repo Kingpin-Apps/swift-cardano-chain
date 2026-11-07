@@ -677,7 +677,8 @@ public actor OgmiosChainContext: ChainContext {
 
         if let datumHex = entry.datum {
             let datumData = try LedgerValues.hexBytes(datumHex, "Ogmios inline datum")
-            datumOption = try DatumOption.fromCBOR(data: datumData)
+            // Ogmios gives the inline datum itself (Plutus data), not the datum-option union.
+            datumOption = DatumOption(datum: try PlutusData.fromCBOR(data: datumData))
         }
 
         // Convert script

@@ -1,0 +1,100 @@
+import Foundation
+import SwiftCardanoCore
+import SwiftOgmios
+import Testing
+
+@testable import SwiftCardanoChain
+
+// MARK: - Fixtures
+
+/// An Ogmios connection that answers through `respond` and records every
+/// request, falling back to ``MockOgmiosHTTPConnection`` when `respond`
+/// returns `nil`.
+final class RecordingOgmiosHTTPConnection: HTTPConnectable, @unchecked Sendable {
+    typealias Responder = @Sendable (_ method: String, _ params: [String: Any]?) -> Data?
+
+    private let respond: Responder
+    private let fallback: MockOgmiosHTTPConnection
+    private let lock = NSLock()
+    private var _requests: [(method: String, params: [String: Any]?)] = []
+
+    init(overrides: [String: Data] = [:], respond: @escaping Responder = { _, _ in nil }) {
+        self.respond = respond
+        self.fallback = MockOgmiosHTTPConnection(overrides: overrides)
+    }
+
+    /// The params of every request for `method`, in order.
+    func params(of method: String) -> [[String: Any]?] {
+        lock.withLock { _requests.filter { $0.method == method }.map(\.params) }
+    }
+
+    func sendRequest(json: String) async throws -> Data {
+        guard let request = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+            let method = request["method"] as? String
+        else {
+            return Data()
+        }
+        let params = request["params"] as? [String: Any]
+        lock.withLock { _requests.append((method, params)) }
+        if let data = respond(method, params) { return data }
+        return try await fallback.sendRequest(json: json)
+    }
+
+    func get(url: URL) async throws -> Data {
+        try await fallback.get(url: url)
+    }
+}
+
+private func makeContext(
+    _ connection: RecordingOgmiosHTTPConnection, network: SwiftCardanoCore.Network = .preview
+) async throws -> OgmiosChainContext {
+    let client = try await OgmiosClient(
+        host: "localhost", port: 1337, httpOnly: true, httpConnection: connection)
+    return try await OgmiosChainContext(network: network, client: client)
+}
+
+private func rpc(_ method: String, result: String) -> Data {
+    Data(#"{"jsonrpc":"2.0","method":"\#(method)","result":\#(result),"id":null}"#.utf8)
+}
+
+private let fixtureAddress =
+    "addr_test1qp4kux2v7xcg9urqssdffff5p0axz9e3hcc43zz7pcuyle0e20hkwsu2ndpd9dh9anm4jn76ljdz0evj22stzrw9egxqmza5y3"
+
+/// One Ogmios UTxO entry at the fixture address, with `extra` JSON members.
+private func utxoEntry(txId: String = String(repeating: "39", count: 32), index: Int = 0, extra: String = "")
+    -> String
+{
+    let tail = extra.isEmpty ? "" : ", " + extra
+    return #"{"transaction":{"id":"\#(txId)"},"index":\#(index),"address":"\#(fixtureAddress)","value":{"ada":{"lovelace":5000000}}\#(tail)}"#
+}
+
+private func utxoContext(_ entries: [String]) async throws -> OgmiosChainContext {
+    let body = rpc("queryLedgerState/utxo", result: "[" + entries.joined(separator: ",") + "]")
+    return try await makeContext(RecordingOgmiosHTTPConnection(overrides: ["queryLedgerState/utxo": body]))
+}
+
+// MARK: - Tests
+
+@Suite("Ogmios audit fixes")
+struct AuditFixesOgmiosTests {
+
+    // MARK: Inline datums
+
+    static let inlineDatums: [String] = [
+        "d8799f01ff",  // Constr 0 [1]
+        "182a",  // 42
+        "825820" + String(repeating: "ab", count: 32) + "00",  // [bytes32, 0]
+        "8200" + "5820" + String(repeating: "cd", count: 32),  // [0, bytes32]: reads as a datum option, wrongly
+    ]
+
+    @Test("An Ogmios inline datum is read as Plutus data", arguments: inlineDatums)
+    func inlineDatumIsPlutusData(_ datumHex: String) async throws {
+        let context = try await utxoContext([utxoEntry(extra: #""datum":"\#(datumHex)""#)])
+        let utxos = try await context.utxos(address: try Address(from: .string(fixtureAddress)))
+        let option = try #require(utxos.first?.output.datumOption)
+        let expected = DatumOption(datum: try PlutusData.fromCBOR(data: Data(hex: datumHex)))
+        #expect(option.type == 1)
+        #expect(option == expected)
+        #expect(utxos.first?.output.datumHash == nil)
+    }
+}
