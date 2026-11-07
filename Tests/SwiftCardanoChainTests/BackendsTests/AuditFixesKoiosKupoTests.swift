@@ -161,5 +161,24 @@ struct AuditFixesKoiosTests {
         let (utxo, _) = try #require(try await context.utxo(input: TransactionInput(transactionId: id, index: 1)))
         #expect(utxo.input == TransactionInput(transactionId: id, index: 1))
     }
+
+    // MARK: Operational certificate counter
+
+    @Test("An op-cert counter of Int.max throws instead of overflowing")
+    func opCertCounterOverflow() async throws {
+        let poolInfo = """
+            [{"pool_id_bech32": "pool1pu5jlj4q9w9jlxeu370a3c9myx47md5j5m2str0naunn2q3lkdy",
+              "pool_id_hex": "0f292fcaa02b8b2f9b3c8f9fd8e0bb21abedb692a6d5058df3ef2735",
+              "pool_status": "registered", "op_cert_counter": \(Int.max)}]
+            """
+        let context = try await Self.context(["pool_info": poolInfo])
+        let pool = try PoolOperator(from: "pool1pu5jlj4q9w9jlxeu370a3c9myx47md5j5m2str0naunn2q3lkdy")
+        do {
+            _ = try await context.kesPeriodInfo(pool: pool, opCert: nil)
+            Issue.record("expected an out-of-range counter error")
+        } catch CardanoChainError.valueError(let message) {
+            #expect(message?.contains("no successor") == true)
+        }
+    }
 }
 

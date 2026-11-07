@@ -918,7 +918,7 @@ public actor KoiosChainContext: ChainContext {
         }
 
         let onChainOpCertCount: Int = try opCertCounter.checked("Koios op_cert_counter")
-        let nextChainOpCertCount = onChainOpCertCount + 1
+        let nextChainOpCertCount = try LedgerValues.nextOpCertCount(after: onChainOpCertCount, "Koios op_cert_counter")
 
         if let opCert = opCert {
             let onDiskOpCertCount: Int = try opCert.sequenceNumber.checked("operational certificate sequence number")
