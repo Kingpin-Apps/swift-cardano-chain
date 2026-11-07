@@ -32,6 +32,8 @@ struct FakeUTxORPCChain: Sendable {
     var poolDistribution: [Utxorpc_V1beta_Cardano_PoolStakeShare]?
     /// A rejection reason makes `SubmitTx` fail with it.
     var submitRejection: String?
+    /// Answer `ReadUtxos` with every output, whatever keys were asked for.
+    var readUtxosIgnoresKeys = false
     /// Answers `SearchUtxos` in place of the paginated search, to script a
     /// misbehaving server.
     var searchResponder: (@Sendable (Utxorpc_V1beta_Query_SearchUtxosRequest) -> Utxorpc_V1beta_Query_SearchUtxosResponse)?
@@ -118,7 +120,7 @@ struct FakeQueryService: Utxorpc_V1beta_Query_QueryService.SimpleServiceProtocol
         request: Utxorpc_V1beta_Query_ReadUtxosRequest, context: ServerContext
     ) async throws -> Utxorpc_V1beta_Query_ReadUtxosResponse {
         .with {
-            $0.items = chain.utxos.filter { utxo in
+            $0.items = chain.readUtxosIgnoresKeys ? chain.utxos : chain.utxos.filter { utxo in
                 request.keys.contains { $0.hash == utxo.txoRef.hash && $0.index == utxo.txoRef.index }
             }
             $0.ledgerTip = tip

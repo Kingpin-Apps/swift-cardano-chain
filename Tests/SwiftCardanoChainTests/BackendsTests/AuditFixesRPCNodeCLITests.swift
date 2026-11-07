@@ -56,4 +56,48 @@ struct AuditFixesRPCNodeCLITests {
         await #expect(throws: CardanoChainError.self) { try await context.epoch() }
         await #expect(throws: CardanoChainError.self) { try await context.chainTip() }
     }
+
+    // MARK: - utxo(input:) answers only for the input asked for
+
+    static func input(_ txByte: UInt8, _ index: UInt16) -> TransactionInput {
+        TransactionInput(transactionId: TransactionId(payload: Data(repeating: txByte, count: 32)), index: index)
+    }
+
+    /// A server that answers ReadUtxos with some other output is not taken
+    /// at its word; the wrapped context is asked instead.
+    @Test func aUTxORPCReplyForAnotherInputIsIgnored() async throws {
+        var chain = FakeUTxORPCChain()
+        chain.utxos = [try UTxORPCTests.utxo(0x22, 0, lovelace: 9_000_000)]
+        chain.readUtxosIgnoresKeys = true
+        #expect(try await UTxORPCTests.context(chain).utxo(input: Self.input(0x11, 0)) == nil)
+
+        var wrappedChain = FakeUTxORPCChain()
+        wrappedChain.utxos = [try UTxORPCTests.utxo(0x11, 0, lovelace: 5_000_000)]
+        let context = UTxORPCTests.context(chain, wrapping: UTxORPCTests.context(wrappedChain))
+        let found = try await context.utxo(input: Self.input(0x11, 0))
+        #expect(found?.0.input == Self.input(0x11, 0))
+        #expect(found?.0.output.amount.coin == 5_000_000)
+    }
+
+    /// The matching output is picked even when the server sends others first.
+    @Test func aUTxORPCReplyPicksTheMatchingInput() async throws {
+        var chain = FakeUTxORPCChain()
+        chain.utxos = [
+            try UTxORPCTests.utxo(0x22, 0, lovelace: 9_000_000),
+            try UTxORPCTests.utxo(0x11, 0, lovelace: 5_000_000),
+        ]
+        chain.readUtxosIgnoresKeys = true
+        let found = try await UTxORPCTests.context(chain).utxo(input: Self.input(0x11, 0))
+        #expect(found?.0.output.amount.coin == 5_000_000)
+    }
+
+    #if NODESOCKET
+    @Test func aNodeReplyForAnotherInputIsIgnored() throws {
+        let address = try Self.address
+        let other = UTxO(input: Self.input(0x22, 0), output: TransactionOutput(address: address, amount: Value(coin: 1)))
+        let wanted = UTxO(input: Self.input(0x11, 0), output: TransactionOutput(address: address, amount: Value(coin: 2)))
+        #expect(NodeSocketChainContext.utxo([other], matching: Self.input(0x11, 0)) == nil)
+        #expect(NodeSocketChainContext.utxo([other, wanted], matching: Self.input(0x11, 0)) == wanted)
+    }
+    #endif
 }

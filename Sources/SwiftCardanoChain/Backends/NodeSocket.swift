@@ -350,8 +350,14 @@ public actor NodeSocketChainContext: ChainContext {
 
     public func utxo(input: TransactionInput) async throws -> (UTxO, isSpent: Bool)? {
         let results = try await withClient { try await $0.queryUTxO(for: [input]) }
-        guard let utxo = results.first else { return nil }
+        guard let utxo = Self.utxo(results, matching: input) else { return nil }
         return (utxo, false)
+    }
+
+    /// The output among `results` whose reference is `input`, or `nil`: a
+    /// node reply never answers for an input other than the one asked for.
+    static func utxo(_ results: [UTxO], matching input: TransactionInput) -> UTxO? {
+        results.first(where: { $0.input == input })
     }
 
     // MARK: - ChainContext: Submission and evaluation
@@ -398,7 +404,7 @@ public actor NodeSocketChainContext: ChainContext {
             var utxos: [UTxO] = []
             for input in allInputs {
                 let results = try await connection.queryUTxO(for: [input])
-                guard let utxo = results.first else {
+                guard let utxo = Self.utxo(results, matching: input) else {
                     throw CardanoChainError.valueError(
                         "Cannot evaluate transaction: input \(input) not found in live UTxO set"
                     )

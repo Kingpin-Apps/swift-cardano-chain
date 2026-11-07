@@ -298,8 +298,9 @@ public struct UTxORPCChainContext: ChainContext {
             $0.keys = [UTxORPCMapping.txoRef(input)]
         }
         let response = try await call("ReadUtxos") { try await $0.query.readUtxos(request) }
-        if let item = response.items.first {
-            return (try UTxORPCMapping.utxo(item), false)
+        // Only an output whose reference is the one asked for answers it.
+        if let utxo = try response.items.map(UTxORPCMapping.utxo).first(where: { $0.input == input }) {
+            return (utxo, false)
         }
         return try await wrapped?.utxo(input: input)
     }
