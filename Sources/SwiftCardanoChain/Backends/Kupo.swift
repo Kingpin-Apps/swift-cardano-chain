@@ -311,9 +311,12 @@ public struct KupoChainContext: ChainContext {
         let coin = BigInt(match.value.coins)
         var multiAsset = MultiAsset([:])
         for (unit, count) in match.value.assets?.additionalProperties ?? [:] {
-            let parts = unit.split(separator: ".", maxSplits: 1).map(String.init)
+            let parts = unit.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+            guard let policyHex = parts.first, !policyHex.isEmpty else {
+                throw CardanoChainError.valueError("Kupo asset unit \(unit) of \(reference) has no policy id")
+            }
             let quantity = BigInt(count)
-            let policy = try LedgerValues.hash(hex: parts[0], as: ScriptHash.self, "Kupo ScriptHash")
+            let policy = try LedgerValues.hash(hex: policyHex, as: ScriptHash.self, "Kupo ScriptHash")
             let name = try LedgerValues.assetName(hex: parts.count > 1 ? parts[1] : "", "Kupo asset name")
             var asset = multiAsset[policy] ?? Asset([:])
             asset[name] = quantity
