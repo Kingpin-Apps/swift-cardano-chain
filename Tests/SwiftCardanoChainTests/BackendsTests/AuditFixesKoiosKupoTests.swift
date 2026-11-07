@@ -266,5 +266,19 @@ struct AuditFixesKoiosTests {
         let assets = try #require(utxo.output.amount.multiAsset.data.values.first)
         #expect(assets.data.values.first == BigInt(UInt64.max))
     }
+
+    // MARK: Era
+
+    @Test("The era comes from the protocol version, not the mainnet epoch table")
+    func eraFromProtocolVersion() async throws {
+        // The mock is at epoch 500 with protocol version 10.0; mainnet's epoch
+        // table would give the same answer here, so also try Babbage's version.
+        #expect(try await Self.context().era() == .conway)
+
+        let params = KoiosMockResponses.protocolParams
+            .replacingOccurrences(of: #""protocolVersion":{"major":10,"minor":0}"#, with: #""protocolVersion":{"major":8,"minor":0}"#)
+        #expect(params != KoiosMockResponses.protocolParams)
+        #expect(try await Self.context(["cli_protocol_params": params]).era() == .babbage)
+    }
 }
 

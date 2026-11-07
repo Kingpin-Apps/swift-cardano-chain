@@ -72,8 +72,12 @@ public actor KoiosChainContext: ChainContext {
         _network.networkId
     }
 
+    /// The era of the current protocol version.
+    ///
+    /// Taken from the protocol major version, not the epoch number: epoch
+    /// numbers mark era boundaries only on mainnet.
     public func era() async throws -> Era? {
-        Era.fromEpoch(epoch: try await epoch().checked("Koios epoch"))
+        LedgerValues.era(protocolMajor: try await protocolParameters().protocolVersion.major)
     }
 
     public func epoch() async throws -> Int {
