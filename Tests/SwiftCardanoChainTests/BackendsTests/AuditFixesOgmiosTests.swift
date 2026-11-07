@@ -341,4 +341,27 @@ struct AuditFixesOgmiosTests {
             _ = try await context.submitTxCBOR(cbor: Data(hex: "deadbeef01020304"))
         }
     }
+
+    // MARK: era
+
+    @Test("Ogmios era comes from the protocol version, not the mainnet epoch table")
+    func eraFromProtocolVersion() async throws {
+        // The mock is at epoch 1052 with protocol version 10: Conway.
+        let context = try await createMockOgmiosChainContext(network: .preview)
+        #expect(try await context.era() == .conway)
+    }
+
+    @Test("A devnet at an early epoch reports its era from the protocol version")
+    func eraOnDevnetAtEarlyEpoch() async throws {
+        // Epoch 5 is Byron in the mainnet table; a Babbage-version devnet is Babbage.
+        let parameters = String(decoding: OgmiosMockData.protocolParameters, as: UTF8.self)
+            .replacingOccurrences(of: #""version": {"major": 10, "minor": 0}"#, with: #""version": {"major": 8, "minor": 0}"#)
+        #expect(parameters.contains(#""major": 8"#))
+        let context = try await makeContext(
+            RecordingOgmiosHTTPConnection(overrides: [
+                "queryLedgerState/epoch": rpc("queryLedgerState/epoch", result: "5"),
+                "queryLedgerState/protocolParameters": Data(parameters.utf8),
+            ]))
+        #expect(try await context.era() == .babbage)
+    }
 }

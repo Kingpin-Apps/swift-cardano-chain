@@ -77,11 +77,12 @@ public actor OgmiosChainContext: ChainContext {
         self._network.networkId
     }
 
-    /// Returns the current era based on the current epoch.
+    /// Returns the current era.
     ///
-    /// The era is derived from the epoch number using `Era.fromEpoch()`.
+    /// The era is derived from the protocol major version, which is the same on
+    /// every network; epoch numbers are not, so they cannot name the era off mainnet.
     public func era() async throws -> SwiftCardanoCore.Era? {
-        SwiftCardanoCore.Era.fromEpoch(epoch: try await self.epoch().checked("Ogmios epoch"))
+        LedgerValues.era(protocolMajor: try await protocolParameters().protocolVersion.major)
     }
 
     /// Returns the current epoch number.
