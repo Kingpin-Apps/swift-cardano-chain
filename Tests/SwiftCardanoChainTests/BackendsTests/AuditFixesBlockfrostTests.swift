@@ -4,6 +4,7 @@ import HTTPTypes
 import OpenAPIRuntime
 import SwiftBlockfrostAPI
 import SwiftCardanoCore
+import SwiftCardanoNetwork
 import Testing
 
 @testable import SwiftCardanoChain
@@ -91,6 +92,69 @@ private func utxoRows(_ count: Int, first: Int = 0, assetQuantity: String? = nil
     return json("[" + rows.joined(separator: ",") + "]")
 }
 
+
+/// A distinct 28-byte hash for `n`.
+private func hash28(_ n: Int) -> Data {
+    var bytes = [UInt8](repeating: 0x11, count: 28)
+    bytes[26] = UInt8(n >> 8)
+    bytes[27] = UInt8(n & 0xff)
+    return Data(bytes)
+}
+
+/// A distinct 32-byte transaction hash, in hex, for `n`.
+private func txHashHex(_ n: Int) -> String {
+    String(repeating: "ab", count: 30) + String(format: "%04x", n)
+}
+
+private func poolId(_ n: Int) throws -> String {
+    try PoolOperator(from: hash28(n)).toBech32()
+}
+
+private func stakeAddress(_ n: Int) throws -> String {
+    try Address(stakingPart: .verificationKeyHash(VerificationKeyHash(payload: hash28(n))), network: .testnet)
+        .toBech32()
+}
+
+/// Proposal vote rows: `(role, voter, vote)`.
+private func voteRows(_ rows: [(String, String, String)]) -> Data {
+    json("[" + rows.enumerated().map { n, row in
+        """
+        {"tx_hash": "\(txHashHex(n))", "cert_index": 0,
+         "voter_role": "\(row.0)", "voter": "\(row.1)", "vote": "\(row.2)"}
+        """
+    }.joined(separator: ",") + "]")
+}
+
+private let proposalID = GovActionID(
+    transactionID: TransactionId(payload: Data(hex: "2dd15e0ef6e6a17841cb9541c27724072ce4d4b79b91e58432fbaa32d9572531")),
+    govActionIndex: 1
+)
+
+/// Serves `rows` (page 1) and `rest` (page 2) for `operation`.
+private func twoPages(_ operation: String, _ first: @escaping @Sendable () throws -> Data,
+                      _ second: @escaping @Sendable () throws -> Data) -> ScriptedBlockfrostTransport {
+    ScriptedBlockfrostTransport { op, request in
+        guard op == operation else { return nil }
+        switch queryValue(request, "page") {
+        case "1": return try first()
+        case "2": return try second()
+        default: return json("[]")
+        }
+    }
+}
+
+/// Every request for `operation` asked for 100 rows of page 1, 2, … in chain order.
+private func expectPaged(_ transport: ScriptedBlockfrostTransport, _ operation: String, pages: Int) {
+    let paths = transport.log.paths(operation)
+    #expect(paths.count == pages)
+    for (n, path) in paths.enumerated() {
+        let request = HTTPRequest(method: .get, scheme: nil, authority: nil, path: path)
+        #expect(queryValue(request, "count") == "100")
+        #expect(queryValue(request, "page") == "\(n + 1)")
+        #expect(queryValue(request, "order") == "asc")
+    }
+}
+
 // MARK: - Tests
 
 @Suite("Blockfrost audit fixes")
@@ -171,5 +235,57 @@ struct AuditFixesBlockfrostTests {
             _ = try await context.utxos(address: try Address(from: .string(testAddress)))
         }
         #expect(transport.log.paths("get/addresses/{address}/utxos").count == 2)
+    }
+
+    // MARK: Governance lists
+
+    @Test("govActionVotes reads every page of votes")
+    func govActionVotesPaged() async throws {
+        let operation = "get/governance/proposals/{tx_hash}/{cert_index}/votes"
+        let transport = twoPages(operation,
+            { voteRows(try (0..<100).map { ("spo", try poolId($0), "yes") }) },
+            { voteRows([("spo", try poolId(100), "no")]) })
+        let context = try await blockfrostContext(transport)
+        let votes = try await context.govActionVotes(govActionID: proposalID)
+
+        #expect(votes.stakePoolVotes.count == 101)
+        expectPaged(transport, operation, pages: 2)
+    }
+
+    @Test("govActionsAll reads every page of proposals")
+    func govActionsAllPaged() async throws {
+        let operation = "get/governance/proposals"
+        @Sendable func proposals(_ range: Range<Int>) -> Data {
+            json("[" + range.map {
+                #"{"id": "gov_action\#($0)", "tx_hash": "\#(txHashHex($0))", "cert_index": 0, "governance_type": "treasury_withdrawals"}"#
+            }.joined(separator: ",") + "]")
+        }
+        let transport = twoPages(operation, { proposals(0..<100) }, { proposals(100..<101) })
+        let context = try await blockfrostContext(transport)
+        let all = try await context.govActionsAll()
+
+        #expect(all.count == 101)
+        #expect(all.map { $0.govActionId.transactionID.payload.toHex } == (0..<101).map(txHashHex))
+        expectPaged(transport, operation, pages: 2)
+    }
+
+    @Test("govActionInfo reads every page of treasury withdrawals")
+    func treasuryWithdrawalsPaged() async throws {
+        let operation = "get/governance/proposals/{tx_hash}/{cert_index}/withdrawals"
+        @Sendable func withdrawals(_ range: Range<Int>) throws -> Data {
+            json("[" + (try range.map {
+                #"{"stake_address": "\#(try stakeAddress($0))", "amount": "1000"}"#
+            }).joined(separator: ",") + "]")
+        }
+        let transport = twoPages(operation, { try withdrawals(0..<100) }, { try withdrawals(100..<101) })
+        let context = try await blockfrostContext(transport)
+        let info = try await context.govActionInfo(govActionID: proposalID)
+
+        guard case .treasuryWithdrawalsAction(let action)? = info.govAction else {
+            Issue.record("Expected a treasury withdrawals action")
+            return
+        }
+        #expect(action.withdrawals.count == 101)
+        expectPaged(transport, operation, pages: 2)
     }
 }

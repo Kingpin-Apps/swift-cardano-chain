@@ -1390,13 +1390,17 @@ public actor BlockFrostChainContext: ChainContext {
             // not the constitution's.)
             govAction = try describedAction(govActionData, tag: "NewConstitution")
         case .treasuryWithdrawals:
-            let withdrawalsResponse = try await api.client.getGovernanceProposalsTxHashCertIndexWithdrawals(
-                .init(path: .init(
-                    txHash: govActionID.transactionID.payload.toHex,
-                    certIndex: Int(govActionID.govActionIndex)
-                ))
-            )
-            let withdrawalsData = try withdrawalsResponse.ok.body.json
+            let withdrawalsData = try await allPages("Blockfrost proposal withdrawals") { count, page in
+                try await api.client.getGovernanceProposalsTxHashCertIndexWithdrawals(
+                    .init(
+                        path: .init(
+                            txHash: govActionID.transactionID.payload.toHex,
+                            certIndex: Int(govActionID.govActionIndex)
+                        ),
+                        query: .init(count: count, page: page, order: .asc)
+                    )
+                ).ok.body.json
+            }
             var withdrawals: [RewardAccount: Coin] = [:]
             for item in withdrawalsData {
                 // Blockfrost names the account by its bech32 stake address.
@@ -1596,13 +1600,17 @@ public actor BlockFrostChainContext: ChainContext {
             anchor = try LedgerValues.optionalAnchor(url: meta.url, hash: meta.hash, "Blockfrost proposal anchor")
         }
 
-        let votesResponse = try await api.client.getGovernanceProposalsTxHashCertIndexVotes(
-            .init(path: .init(
-                txHash: govActionID.transactionID.payload.toHex,
-                certIndex: Int(govActionID.govActionIndex)
-            ))
-        )
-        let voteRows = try votesResponse.ok.body.json
+        let voteRows = try await allPages("Blockfrost proposal votes") { count, page in
+            try await api.client.getGovernanceProposalsTxHashCertIndexVotes(
+                .init(
+                    path: .init(
+                        txHash: govActionID.transactionID.payload.toHex,
+                        certIndex: Int(govActionID.govActionIndex)
+                    ),
+                    query: .init(count: count, page: page, order: .asc)
+                )
+            ).ok.body.json
+        }
 
         var committeeVotes: [SwiftCardanoNetwork.CommitteeVote] = []
         var dRepVotes: [SwiftCardanoNetwork.DRepVote] = []
@@ -1658,8 +1666,11 @@ public actor BlockFrostChainContext: ChainContext {
     }
 
     public func govActionsAll() async throws -> [GovActionVotes] {
-        let response = try await api.client.getGovernanceProposals()
-        let proposals = try response.ok.body.json
+        let proposals = try await allPages("Blockfrost proposals") { count, page in
+            try await api.client.getGovernanceProposals(
+                .init(query: .init(count: count, page: page, order: .asc))
+            ).ok.body.json
+        }
 
         var results: [GovActionVotes] = []
         for proposal in proposals {
