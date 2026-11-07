@@ -239,4 +239,33 @@ struct AuditFixesOgmiosTests {
         #expect(infos.count == 1)
         #expect(infos.first?.rewardAccountBalance == 3)
     }
+
+    // MARK: utxo(input:)
+
+    static let requestedTxId = String(repeating: "39", count: 32)
+
+    @Test("utxo(input:) ignores an Ogmios entry for another output")
+    func utxoInputMismatchReturnsNil() async throws {
+        let context = try await utxoContext([
+            utxoEntry(txId: String(repeating: "ee", count: 32), index: 0),
+            utxoEntry(txId: Self.requestedTxId, index: 1),
+        ])
+        let input = TransactionInput(
+            transactionId: try TransactionId(from: .string(Self.requestedTxId)), index: 0)
+        let result = try await context.utxo(input: input)
+        #expect(result == nil)
+    }
+
+    @Test("utxo(input:) picks the Ogmios entry for the requested output")
+    func utxoInputPicksMatchingEntry() async throws {
+        let context = try await utxoContext([
+            utxoEntry(txId: String(repeating: "ee", count: 32), index: 0),
+            utxoEntry(txId: Self.requestedTxId, index: 0),
+        ])
+        let input = TransactionInput(
+            transactionId: try TransactionId(from: .string(Self.requestedTxId)), index: 0)
+        let found = try #require(try await context.utxo(input: input))
+        #expect(found.0.input == input)
+        #expect(found.isSpent == false)
+    }
 }

@@ -410,11 +410,13 @@ public actor OgmiosChainContext: ChainContext {
             outputReferences: [outputRef]
         )
 
-        guard let entry = entries.first else {
+        // Only an entry for the requested reference answers the request.
+        let utxos = try entries.map(convertUtxoEntry)
+        guard let utxo = utxos.first(where: { $0.input == input }) else {
             return nil
         }
 
-        return (try convertUtxoEntry(entry), false)
+        return (utxo, false)
     }
 
     /// Submits a serialized transaction to the blockchain.
