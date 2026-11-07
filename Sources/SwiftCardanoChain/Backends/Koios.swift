@@ -698,12 +698,14 @@ public actor KoiosChainContext: ChainContext {
 
         switch response {
         case .accepted(let acceptedResponse):
+            let result: String
             do {
-                let result = try acceptedResponse.body.json
-                return result
+                result = try acceptedResponse.body.json
             } catch {
                 throw CardanoChainError.koiosError("Failed to parse submit response: \(error)")
             }
+            // The id is the submitted transaction's own; Koios's echo must agree.
+            return try LedgerValues.submittedTransactionId(echoed: result, cbor: cbor, "Koios submittx")
         default:
             throw CardanoChainError.transactionFailed("Failed to submit transaction: \(response)")
         }

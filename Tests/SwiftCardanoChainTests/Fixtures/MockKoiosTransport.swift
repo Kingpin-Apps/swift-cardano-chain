@@ -162,7 +162,7 @@ struct KoiosMockTransport: ClientTransport {
 
         case "submittx":
             responseBody = try JSONEncoder().encode(
-                "d1662b24fa9fe985fc2dce47455df399cb2e31e1e1819339e885801cc3578908"
+                "1bf8beed1677524b44903f09a7bb596ffb9d48e368b19293ca834df19ddbb566"
             )
             statusCode = .accepted
 

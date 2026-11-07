@@ -180,5 +180,37 @@ struct AuditFixesKoiosTests {
             #expect(message?.contains("no successor") == true)
         }
     }
+
+    // MARK: Submitted transaction id
+
+    static let fixtureTxId = "f5cd70603aedb09e99c454f56f7afa59ad67c1def54d9022b70b8550a7b60700"
+
+    static func fixtureTx() throws -> Data {
+        let url = try #require(
+            Bundle.module.url(forResource: fixtureTxId, withExtension: "hex", subdirectory: "data/tx"))
+        let hex = try String(contentsOf: url, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        return try #require(Data(hexString: hex))
+    }
+
+    @Test("A submit whose echoed id is not the submitted transaction's is refused")
+    func submitEchoMismatch() async throws {
+        let cbor = try Self.fixtureTx()
+        #expect(try Transaction.fromCBOR(data: cbor).id?.payload.toHex == Self.fixtureTxId)
+        // The mock always echoes 1bf8beed…, which is not this transaction's id.
+        do {
+            _ = try await Self.context().submitTxCBOR(cbor: cbor)
+            Issue.record("expected a mismatched-id error")
+        } catch CardanoChainError.transactionFailed(let message) {
+            #expect(message?.contains(Self.fixtureTxId) == true)
+        }
+    }
+
+    @Test("Submitting bytes that are not a transaction is refused")
+    func submitNonTransaction() async throws {
+        let context = try await Self.context()
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.submitTxCBOR(cbor: Data([0xde, 0xad, 0xbe, 0xef]))
+        }
+    }
 }
 

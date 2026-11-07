@@ -287,17 +287,17 @@ struct KoiosChainContextTests {
         let tx = try Transaction.fromCBORHex(txCBOR)
 
         let txId1 = try await chainContext.submitTx(tx: .transaction(tx))
-        let txId2 = try await chainContext.submitTx(tx: .bytes(txCBOR.toData))
+        let txId2 = try await chainContext.submitTx(tx: .bytes(txCBOR.hexStringToData))
         let txId3 = try await chainContext.submitTx(tx: .string(txCBOR))
 
         #expect(
-            txId1 == "d1662b24fa9fe985fc2dce47455df399cb2e31e1e1819339e885801cc3578908"
+            txId1 == "1bf8beed1677524b44903f09a7bb596ffb9d48e368b19293ca834df19ddbb566"
         )
         #expect(
-            txId2 == "d1662b24fa9fe985fc2dce47455df399cb2e31e1e1819339e885801cc3578908"
+            txId2 == "1bf8beed1677524b44903f09a7bb596ffb9d48e368b19293ca834df19ddbb566"
         )
         #expect(
-            txId3 == "d1662b24fa9fe985fc2dce47455df399cb2e31e1e1819339e885801cc3578908"
+            txId3 == "1bf8beed1677524b44903f09a7bb596ffb9d48e368b19293ca834df19ddbb566"
         )
     }
 
