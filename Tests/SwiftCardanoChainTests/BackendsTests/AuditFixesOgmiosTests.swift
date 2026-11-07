@@ -180,4 +180,63 @@ struct AuditFixesOgmiosTests {
             #expect(delegation == DRep(credential: .verificationKeyHash(VerificationKeyHash(payload: payload))))
         }
     }
+
+    // MARK: Stake credential kind
+
+    static let scriptStakeHashHex = String(repeating: "ab", count: 28)
+
+    /// Answers rewardAccountSummaries only for a credential sent under `scripts`,
+    /// as a server keeping the two kinds apart does.
+    static func kindAwareConnection() -> RecordingOgmiosHTTPConnection {
+        RecordingOgmiosHTTPConnection { method, params in
+            guard method == "queryLedgerState/rewardAccountSummaries" else { return nil }
+            let scripts = params?["scripts"] as? [String] ?? []
+            let keys = params?["keys"] as? [String] ?? []
+            var summaries: [String] = []
+            if scripts.contains(scriptStakeHashHex) {
+                summaries.append(rewardSummary(credential: scriptStakeHashHex, from: "script", lovelace: "7"))
+            }
+            if keys.contains(fixtureStakeKeyHash) {
+                summaries.append(rewardSummary(lovelace: "8"))
+            }
+            return rpc(method, result: "[" + summaries.joined(separator: ",") + "]")
+        }
+    }
+
+    @Test("A script stake credential is queried under scripts, a key one under keys")
+    func scriptStakeCredentialQueriedAsScript() async throws {
+        let connection = Self.kindAwareConnection()
+        let context = try await makeContext(connection)
+        let scriptStaked = try Address(
+            paymentPart: .verificationKeyHash(VerificationKeyHash(payload: Data(repeating: 0x01, count: 28))),
+            stakingPart: .scriptHash(ScriptHash(payload: Data(hex: Self.scriptStakeHashHex))),
+            network: .testnet)
+
+        let scriptInfos = try await context.stakeAddressInfo(address: scriptStaked)
+        #expect(scriptInfos.count == 1)
+        #expect(scriptInfos.first?.rewardAccountBalance == 7)
+
+        let keyInfos = try await context.stakeAddressInfo(address: try Address(from: .string(fixtureAddress)))
+        #expect(keyInfos.count == 1)
+        #expect(keyInfos.first?.rewardAccountBalance == 8)
+
+        let sent = connection.params(of: "queryLedgerState/rewardAccountSummaries")
+        #expect(sent.count == 2)
+        #expect(sent.first??["scripts"] as? [String] == [Self.scriptStakeHashHex])
+        #expect(sent.first??["keys"] == nil)
+        #expect(sent.last??["keys"] as? [String] == [Self.fixtureStakeKeyHash])
+        #expect(sent.last??["scripts"] == nil)
+    }
+
+    @Test("A reward summary for another credential is not reported for the address")
+    func unrelatedRewardSummaryIgnored() async throws {
+        let context = try await Self.rewardSummariesContext([
+            Self.rewardSummary(credential: String(repeating: "cd", count: 28), lovelace: "1"),
+            Self.rewardSummary(from: "script", lovelace: "2"),
+            Self.rewardSummary(lovelace: "3"),
+        ])
+        let infos = try await context.stakeAddressInfo(address: try Address(from: .string(fixtureAddress)))
+        #expect(infos.count == 1)
+        #expect(infos.first?.rewardAccountBalance == 3)
+    }
 }

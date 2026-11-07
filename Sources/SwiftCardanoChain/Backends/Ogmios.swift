@@ -506,25 +506,39 @@ public actor OgmiosChainContext: ChainContext {
             throw CardanoChainError.invalidArgument("Address does not have a staking part")
         }
 
+        // Ogmios takes key and script stake credentials in separate lists.
         let credentialHex: String
+        let credentialOrigin: CredentialOrigin
         switch stakePart {
         case .verificationKeyHash(let hash):
             credentialHex = hash.payload.toHex
+            credentialOrigin = .verificationKey
         case .scriptHash(let hash):
             credentialHex = hash.payload.toHex
+            credentialOrigin = .script
         case .pointerAddress:
             throw CardanoChainError.invalidArgument(
                 "Pointer addresses not supported for stake info")
         }
 
         let credential = try EncodingBase16(credentialHex)
-        let rewardParams = QueryLedgerStateRewardAccountSummaries.Params(keys: [.base16(credential)]
-        )
+        let rewardParams: QueryLedgerStateRewardAccountSummaries.Params
+        switch credentialOrigin {
+        case .verificationKey:
+            rewardParams = .init(keys: [.base16(credential)])
+        case .script:
+            rewardParams = .init(scripts: [.base16(credential)])
+        }
         let response = try await client.ledgerStateQuery.rewardAccountSummaries.result(
             params: rewardParams
         )
 
-        return try response.map { summary in
+        // Only the summary for the credential asked about describes this address.
+        let summaries = response.filter {
+            $0.from == credentialOrigin && $0.credential.value.lowercased() == credentialHex
+        }
+
+        return try summaries.map { summary in
             var stakeDelegation: PoolOperator? = nil
             if let stakePool = summary.stakePool {
                 stakeDelegation = try PoolOperator(from: stakePool.id.description)

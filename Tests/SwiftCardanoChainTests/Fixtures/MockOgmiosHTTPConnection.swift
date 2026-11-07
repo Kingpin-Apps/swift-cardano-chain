@@ -242,7 +242,7 @@ enum OgmiosMockData {
             "result": [
                 {
                     "from": "verificationKey",
-                    "credential": "1b515807ebb8a99331ddeb20395267e83f29b80716ada5ea37c0a062",
+                    "credential": "f953ef67438a9b42d2b6e5ecf7594fdafc9a27e59252a0b10dc5ca0c",
                     "rewards": {
                         "ada": {
                             "lovelace": 91570554888
