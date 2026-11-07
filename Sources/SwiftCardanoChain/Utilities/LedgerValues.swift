@@ -172,6 +172,66 @@ enum LedgerValues {
         return result
     }
 
+    /// Unsigned integer text, such as an output's token quantity, as a `BigInt`.
+    ///
+    /// A ledger output amount is a Word64, so a negative value or one above
+    /// `UInt64.max` from a provider throws rather than becoming a `Value`.
+    static func outputQuantity(text: String, _ what: @autoclosure () -> String) throws -> BigInt {
+        BigInt(try integer(text: text, as: UInt64.self, what()))
+    }
+
+    /// The era a protocol major version belongs to.
+    ///
+    /// The protocol version is the same on every network, unlike epoch
+    /// numbers, so this gives the right era on testnets and devnets too.
+    static func era(protocolMajor major: UInt32) -> Era {
+        switch major {
+        case 0...1: return .byron
+        case 2: return .shelley
+        case 3: return .allegra
+        case 4: return .mary
+        case 5...6: return .alonzo
+        case 7...8: return .babbage
+        default: return .conway
+        }
+    }
+
+    /// The operational certificate counter the next certificate must carry.
+    ///
+    /// Throws instead of trapping when a provider reports a counter that has
+    /// no successor.
+    static func nextOpCertCount(after counter: Int, _ what: @autoclosure () -> String) throws -> Int {
+        let (next, overflow) = counter.addingReportingOverflow(1)
+        guard !overflow else {
+            throw CardanoChainError.valueError("\(what()): counter \(counter) has no successor")
+        }
+        return next
+    }
+
+    /// The id of the transaction a caller submitted, checked against the id a
+    /// provider echoed back.
+    ///
+    /// The id is always derived from the submitted bytes; the provider's echo
+    /// must agree with it.
+    static func submittedTransactionId(echoed: String, cbor: Data, _ what: @autoclosure () -> String) throws -> String {
+        let local: String
+        do {
+            guard let id = try Transaction.fromCBOR(data: cbor).id else {
+                throw CardanoChainError.invalidArgument("\(what()): the submitted transaction has no id")
+            }
+            local = id.payload.toHex
+        } catch let error as CardanoChainError {
+            throw error
+        } catch {
+            throw CardanoChainError.invalidArgument("\(what()): the submitted CBOR is not a transaction: \(error)")
+        }
+        guard echoed.lowercased() == local else {
+            throw CardanoChainError.transactionFailed(
+                "\(what()): the provider reported transaction \(echoed) for submitted transaction \(local)")
+        }
+        return local
+    }
+
     // MARK: - Implementation
 
     /// `"n/d"` or decimal text, reduced to fit two `UInt64`s.
