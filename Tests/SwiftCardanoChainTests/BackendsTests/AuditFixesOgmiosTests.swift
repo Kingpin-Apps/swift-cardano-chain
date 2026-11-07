@@ -127,4 +127,39 @@ struct AuditFixesOgmiosTests {
             _ = try await context.utxos(address: try Address(from: .string(fixtureAddress)))
         }
     }
+
+    // MARK: Reward account summaries
+
+    /// The stake key hash of ``fixtureAddress``.
+    static let fixtureStakeKeyHash = "f953ef67438a9b42d2b6e5ecf7594fdafc9a27e59252a0b10dc5ca0c"
+
+    /// A reward account summary for `credential`, with `extra` JSON members.
+    static func rewardSummary(
+        credential: String = fixtureStakeKeyHash, from: String = "verificationKey",
+        lovelace: String = "91570554888", extra: String = ""
+    ) -> String {
+        let tail = extra.isEmpty ? "" : ", " + extra
+        return #"{"from":"\#(from)","credential":"\#(credential)","rewards":{"ada":{"lovelace":\#(lovelace)}},"deposit":{"ada":{"lovelace":2000000}}\#(tail)}"#
+    }
+
+    static func rewardSummariesContext(_ summaries: [String]) async throws -> OgmiosChainContext {
+        let body = rpc("queryLedgerState/rewardAccountSummaries", result: "[" + summaries.joined(separator: ",") + "]")
+        return try await makeContext(
+            RecordingOgmiosHTTPConnection(overrides: ["queryLedgerState/rewardAccountSummaries": body]))
+    }
+
+    @Test("An Ogmios reward balance above Int64.max throws instead of trapping")
+    func rewardBalanceAboveInt64Throws() async throws {
+        let context = try await Self.rewardSummariesContext([Self.rewardSummary(lovelace: "9223372036854775808")])
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.stakeAddressInfo(address: try Address(from: .string(fixtureAddress)))
+        }
+    }
+
+    @Test("An Ogmios reward balance of Int64.max is accepted")
+    func rewardBalanceAtInt64MaxIsAccepted() async throws {
+        let context = try await Self.rewardSummariesContext([Self.rewardSummary(lovelace: "9223372036854775807")])
+        let infos = try await context.stakeAddressInfo(address: try Address(from: .string(fixtureAddress)))
+        #expect(infos.first?.rewardAccountBalance == Int64.max)
+    }
 }

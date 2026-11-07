@@ -545,7 +545,7 @@ public actor OgmiosChainContext: ChainContext {
             return StakeAddressInfo(
                 active: true,  // If we get a summary, the account is active
                 address: try address.toBech32(),
-                rewardAccountBalance: Int64(summary.rewards.ada.lovelace),
+                rewardAccountBalance: try summary.rewards.ada.lovelace.checked("Ogmios reward account balance"),
                 stakeDelegation: stakeDelegation,
                 voteDelegation: voteDelegation
             )
