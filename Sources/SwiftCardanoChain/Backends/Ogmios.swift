@@ -534,7 +534,16 @@ public actor OgmiosChainContext: ChainContext {
             if let dRep = summary.delegateRepresentative {
                 switch dRep {
                 case .registered(let registered):
-                    voteDelegation = try DRep(from: registered.id.description)
+                    // Ogmios gives the DRep as a hex hash and its origin, not bech32.
+                    let hex = registered.id.value
+                    switch registered.from {
+                    case .script:
+                        voteDelegation = DRep(credential: .scriptHash(
+                            try LedgerValues.hash(hex: hex, as: ScriptHash.self, "Ogmios DRep id")))
+                    case .verificationKey:
+                        voteDelegation = DRep(credential: .verificationKeyHash(
+                            try LedgerValues.hash(hex: hex, as: VerificationKeyHash.self, "Ogmios DRep id")))
+                    }
                 case .noConfidence:
                     voteDelegation = DRep(credential: .alwaysNoConfidence)
                 case .abstain:

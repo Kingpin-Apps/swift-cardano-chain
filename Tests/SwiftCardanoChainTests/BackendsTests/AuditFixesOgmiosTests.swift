@@ -162,4 +162,22 @@ struct AuditFixesOgmiosTests {
         let infos = try await context.stakeAddressInfo(address: try Address(from: .string(fixtureAddress)))
         #expect(infos.first?.rewardAccountBalance == Int64.max)
     }
+
+    // MARK: Registered DRep delegation
+
+    static let dRepHashHex = "646d1b3ac94568a422b687db6c47acdf849f1674982ae4f9a494be43"
+
+    @Test("An Ogmios registered DRep delegation is read from its hex hash and origin", arguments: ["script", "verificationKey"])
+    func registeredDRepFromHex(_ origin: String) async throws {
+        let dRep = #""delegateRepresentative":{"type":"registered","from":"\#(origin)","id":"\#(Self.dRepHashHex)"}"#
+        let context = try await Self.rewardSummariesContext([Self.rewardSummary(extra: dRep)])
+        let infos = try await context.stakeAddressInfo(address: try Address(from: .string(fixtureAddress)))
+        let delegation = try #require(infos.first?.voteDelegation)
+        let payload = Data(hex: Self.dRepHashHex)
+        if origin == "script" {
+            #expect(delegation == DRep(credential: .scriptHash(ScriptHash(payload: payload))))
+        } else {
+            #expect(delegation == DRep(credential: .verificationKeyHash(VerificationKeyHash(payload: payload))))
+        }
+    }
 }
