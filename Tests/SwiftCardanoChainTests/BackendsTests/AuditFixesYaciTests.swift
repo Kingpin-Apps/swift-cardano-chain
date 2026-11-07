@@ -73,4 +73,76 @@ struct AuditFixesYaciTests {
             _ = try await context.stakeAddressInfo(address: address)
         }
     }
+
+    // MARK: - Certificate order within a slot
+
+    /// A DRep that retires and re-registers in the same block, in that transaction order.
+    private static func sameSlotDRepTransport(reregistrationTxIndex: String = "2") -> MockYaciTransport {
+        MockYaciTransport(overrides: [
+            "getDRepRegistrations": """
+                [{"tx_hash": "d1", "tx_index": 0, "cert_index": 0, "type": "REG_DREP_CERT", "slot": 10,
+                  "deposit": 500000000, "drep_hash": "\(YaciMockData.drepHex)", "cred_type": "ADDR_KEYHASH"},
+                 {"tx_hash": "d3", "tx_index": \(reregistrationTxIndex), "cert_index": 0, "type": "REG_DREP_CERT",
+                  "slot": 50, "deposit": 500000000, "drep_hash": "\(YaciMockData.drepHex)",
+                  "cred_type": "ADDR_KEYHASH"}]
+                """,
+            "getDRepUpdates": "[]",
+            "getDRepDeRegistrations": """
+                [{"tx_hash": "d2", "tx_index": 1, "cert_index": 0, "type": "UNREG_DREP_CERT", "slot": 50,
+                  "drep_hash": "\(YaciMockData.drepHex)", "cred_type": "ADDR_KEYHASH"}]
+                """,
+        ])
+    }
+
+    @Test("A DRep retired then re-registered in the same block is registered")
+    func sameSlotDRepReregistration() async throws {
+        let context = try makeContext(transport: Self.sameSlotDRepTransport())
+        let info = try await context.drepInfo(drep: DRep.fromBech32(YaciMockData.drepBech32))
+        #expect(info.status == .registered)
+        #expect(info.active)
+
+        let distribution = try await context.drepStakeDistribution()
+        #expect(distribution.count == 1)
+        #expect(distribution.first?.stake == 4_200_000)
+    }
+
+    @Test("A DRep certificate row without tx_index throws instead of sorting as 0")
+    func certificateWithoutTxIndexThrows() async throws {
+        let context = try makeContext(transport: Self.sameSlotDRepTransport(reregistrationTxIndex: "null"))
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.drepInfo(drep: DRep.fromBech32(YaciMockData.drepBech32))
+        }
+    }
+
+    @Test("A stake address deregistered then re-registered in the same block is registered")
+    func sameSlotStakeReregistration() async throws {
+        let context = try makeContext(transport: MockYaciTransport(overrides: [
+            "getStakeRegistrations": """
+                [{"tx_hash": "s1", "tx_index": 0, "cert_index": 0, "slot": 40, "type": "STAKE_REGISTRATION",
+                  "address": "\(YaciMockData.stakeAddress)"},
+                 {"tx_hash": "s3", "tx_index": 3, "cert_index": 0, "slot": 90, "type": "REG_CERT",
+                  "address": "\(YaciMockData.stakeAddress)"}]
+                """,
+            "getStakeDeRegistrations": """
+                [{"tx_hash": "s2", "tx_index": 1, "cert_index": 0, "slot": 90, "type": "UNREG_CERT",
+                  "address": "\(YaciMockData.stakeAddress)"}]
+                """,
+        ]))
+        let info = try await context.stakeAddressInfo(
+            address: try Address(from: .string(YaciMockData.stakeAddress)))
+        #expect(info.first?.active == true)
+    }
+
+    @Test("Certificate order compares slot, then transaction index, then certificate index")
+    func certificateOrderKey() throws {
+        let earlier = try YaciDevkitChainContext.certificateOrder(Int64(50), Int32(1), Int64(5), "test")
+        let later = try YaciDevkitChainContext.certificateOrder(Int64(50), Int32(2), Int64(0), "test")
+        #expect(earlier < later)
+        #expect(throws: CardanoChainError.self) {
+            _ = try YaciDevkitChainContext.certificateOrder(nil, Int32(0), Int64(0), "test")
+        }
+        #expect(throws: CardanoChainError.self) {
+            _ = try YaciDevkitChainContext.certificateOrder(Int64(1), Int32(0), Int64?.none, "test")
+        }
+    }
 }

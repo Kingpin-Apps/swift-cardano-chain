@@ -309,9 +309,9 @@ struct MockYaciTransport: ClientTransport {
             guard page == 0 else { return json("[]") }
             return json(
                 """
-                [{"tx_hash": "s1", "cert_index": 0, "slot": 40, "type": "STAKE_REGISTRATION",
+                [{"tx_hash": "s1", "tx_index": 0, "cert_index": 0, "slot": 40, "type": "STAKE_REGISTRATION",
                   "address": "\(YaciMockData.stakeAddress)", "epoch": 1},
-                 {"tx_hash": "s2", "cert_index": 0, "slot": 70, "type": "REG_CERT",
+                 {"tx_hash": "s2", "tx_index": 0, "cert_index": 0, "slot": 70, "type": "REG_CERT",
                   "address": "\(YaciMockData.deregisteredStakeAddress)", "epoch": 1}]
                 """)
 
@@ -319,7 +319,7 @@ struct MockYaciTransport: ClientTransport {
             guard page == 0 else { return json("[]") }
             return json(
                 """
-                [{"tx_hash": "s3", "cert_index": 0, "slot": 90, "type": "UNREG_CERT",
+                [{"tx_hash": "s3", "tx_index": 0, "cert_index": 0, "slot": 90, "type": "UNREG_CERT",
                   "address": "\(YaciMockData.deregisteredStakeAddress)", "epoch": 2}]
                 """)
 
@@ -327,9 +327,9 @@ struct MockYaciTransport: ClientTransport {
             guard page == 0, path.contains(YaciMockData.stakeAddress) else { return json("[]") }
             return json(
                 """
-                [{"slot": 50, "cert_index": 0, "address": "\(YaciMockData.stakeAddress)",
+                [{"slot": 50, "tx_index": 0, "cert_index": 0, "address": "\(YaciMockData.stakeAddress)",
                   "drep_type": "ABSTAIN"},
-                 {"slot": 60, "cert_index": 0, "address": "\(YaciMockData.stakeAddress)",
+                 {"slot": 60, "tx_index": 0, "cert_index": 0, "address": "\(YaciMockData.stakeAddress)",
                   "drep_type": "ADDR_KEYHASH", "drep_hash": "\(YaciMockData.drepHex)",
                   "drep_id": "\(YaciMockData.drepBech32)"}]
                 """)
@@ -341,11 +341,11 @@ struct MockYaciTransport: ClientTransport {
             guard page == 0 else { return json("[]") }
             return json(
                 """
-                [{"tx_hash": "r1", "cert_index": 0, "pool_id": "\(YaciMockData.poolAHex)",
+                [{"tx_hash": "r1", "tx_index": 0, "cert_index": 0, "pool_id": "\(YaciMockData.poolAHex)",
                   "retirement_epoch": 10, "epoch": 8, "slot": 200},
-                 {"tx_hash": "r2", "cert_index": 0, "pool_id": "\(YaciMockData.poolBHex)",
+                 {"tx_hash": "r2", "tx_index": 0, "cert_index": 0, "pool_id": "\(YaciMockData.poolBHex)",
                   "retirement_epoch": 20, "epoch": 9, "slot": 130},
-                 {"tx_hash": "r3", "cert_index": 0, "pool_id": "\(YaciMockData.poolCHex)",
+                 {"tx_hash": "r3", "tx_index": 0, "cert_index": 0, "pool_id": "\(YaciMockData.poolCHex)",
                   "retirement_epoch": 5, "epoch": 3, "slot": 60}]
                 """)
 
@@ -367,11 +367,11 @@ struct MockYaciTransport: ClientTransport {
             guard page == 0 else { return json("[]") }
             return json(
                 """
-                [{"tx_hash": "d1", "cert_index": 0, "type": "REG_DREP_CERT", "slot": 10,
+                [{"tx_hash": "d1", "tx_index": 0, "cert_index": 0, "type": "REG_DREP_CERT", "slot": 10,
                   "deposit": 500000000, "drep_hash": "\(YaciMockData.drepHex)",
                   "drep_id": "\(YaciMockData.drepBech32)", "anchor_url": "https://anchor.test/old",
                   "anchor_hash": "\(YaciMockData.anchorHash)", "cred_type": "ADDR_KEYHASH", "epoch": 1},
-                 {"tx_hash": "d2", "cert_index": 0, "type": "REG_DREP_CERT", "slot": 15,
+                 {"tx_hash": "d2", "tx_index": 0, "cert_index": 0, "type": "REG_DREP_CERT", "slot": 15,
                   "deposit": 500000000, "drep_hash": "\(YaciMockData.retiredDrepHex)",
                   "cred_type": "ADDR_KEYHASH", "epoch": 1}]
                 """)
@@ -380,7 +380,7 @@ struct MockYaciTransport: ClientTransport {
             guard page == 0 else { return json("[]") }
             return json(
                 """
-                [{"tx_hash": "d3", "cert_index": 0, "type": "UPDATE_DREP_CERT", "slot": 20,
+                [{"tx_hash": "d3", "tx_index": 0, "cert_index": 0, "type": "UPDATE_DREP_CERT", "slot": 20,
                   "drep_hash": "\(YaciMockData.drepHex)", "anchor_url": "https://anchor.test/new",
                   "anchor_hash": "\(YaciMockData.anchorHash)", "cred_type": "ADDR_KEYHASH", "epoch": 2}]
                 """)
@@ -389,7 +389,7 @@ struct MockYaciTransport: ClientTransport {
             guard page == 0 else { return json("[]") }
             return json(
                 """
-                [{"tx_hash": "d4", "cert_index": 0, "type": "UNREG_DREP_CERT", "slot": 30,
+                [{"tx_hash": "d4", "tx_index": 0, "cert_index": 0, "type": "UNREG_DREP_CERT", "slot": 30,
                   "drep_hash": "\(YaciMockData.retiredDrepHex)", "cred_type": "ADDR_KEYHASH", "epoch": 3}]
                 """)
 
@@ -464,7 +464,7 @@ struct MockYaciTransport: ClientTransport {
             guard page == 0 else { return json("[]") }
             return json(
                 """
-                [{"tx_hash": "c1", "cert_index": 0, "slot": 5, "cold_key": "\(YaciMockData.ccColdHex)",
+                [{"tx_hash": "c1", "tx_index": 0, "cert_index": 0, "slot": 5, "cold_key": "\(YaciMockData.ccColdHex)",
                   "hot_key": "\(YaciMockData.ccHotHex)", "cred_type": "SCRIPTHASH", "epoch": 0}]
                 """)
 
@@ -472,7 +472,7 @@ struct MockYaciTransport: ClientTransport {
             guard page == 0 else { return json("[]") }
             return json(
                 """
-                [{"tx_hash": "c2", "cert_index": 0, "slot": 9,
+                [{"tx_hash": "c2", "tx_index": 0, "cert_index": 0, "slot": 9,
                   "cold_key": "\(YaciMockData.ccColdResignedHex)", "cred_type": "SCRIPTHASH", "epoch": 0}]
                 """)
 
@@ -520,23 +520,23 @@ enum YaciMockResponses {
     /// which cancels the retirement. Pool B registers at 120 and is retiring at epoch 20.
     /// Pool C registers at 50 and retired at epoch 5.
     static let poolRegistrations = """
-        [{"tx_hash": "p1", "cert_index": 0, "pool_id": "\(YaciMockData.poolAHex)",
+        [{"tx_hash": "p1", "tx_index": 0, "cert_index": 0, "pool_id": "\(YaciMockData.poolAHex)",
           "pool_id_bech32": "\(YaciMockData.poolABech32)",
           "vrf_key_hash": "\(YaciMockData.vrfKeyHash)",
           "pledge": 1000000000, "cost": 340000000, "margin": 0.01,
           "reward_account": "\(YaciMockData.stakeAddress)",
           "pool_owners": ["\(YaciMockData.ccHotHex)"], "relays": [], "epoch": 4, "slot": 100},
-         {"tx_hash": "p2", "cert_index": 0, "pool_id": "\(YaciMockData.poolBHex)",
+         {"tx_hash": "p2", "tx_index": 0, "cert_index": 0, "pool_id": "\(YaciMockData.poolBHex)",
           "vrf_key_hash": "\(YaciMockData.vrfKeyHash)",
           "pledge": 5, "cost": 6, "margin": 0.5,
           "reward_account": "\(YaciMockData.stakeAddress)", "pool_owners": [], "relays": [],
           "epoch": 4, "slot": 120},
-         {"tx_hash": "p3", "cert_index": 0, "pool_id": "\(YaciMockData.poolCHex)",
+         {"tx_hash": "p3", "tx_index": 0, "cert_index": 0, "pool_id": "\(YaciMockData.poolCHex)",
           "vrf_key_hash": "\(YaciMockData.vrfKeyHash)",
           "pledge": 1, "cost": 2, "margin": 0.0,
           "reward_account": "\(YaciMockData.stakeAddress)", "pool_owners": [], "relays": [],
           "epoch": 2, "slot": 50},
-         {"tx_hash": "p4", "cert_index": 1, "pool_id": "\(YaciMockData.poolAHex)",
+         {"tx_hash": "p4", "tx_index": 0, "cert_index": 1, "pool_id": "\(YaciMockData.poolAHex)",
           "pool_id_bech32": "\(YaciMockData.poolABech32)",
           "vrf_key_hash": "\(YaciMockData.vrfKeyHash)",
           "pledge": 2000000000, "cost": 345000000, "margin": 0.05,

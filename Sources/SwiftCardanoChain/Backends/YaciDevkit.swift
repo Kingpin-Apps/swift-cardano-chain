@@ -1056,11 +1056,9 @@ public actor YaciDevkitChainContext: ChainContext {
                 .ok.body.json
         }
 
-        let rows = (registrations + deregistrations)
-            .filter { $0.address == address }
-            .sorted {
-                Self.certificateOrder($0.slot, $0.certIndex) < Self.certificateOrder($1.slot, $1.certIndex)
-            }
+        let rows = try Self.sortedByCertificate(
+            (registrations + deregistrations).filter { $0.address == address }, "Yaci stake certificate"
+        ) { ($0.slot, $0.txIndex, $0.certIndex) }
 
         guard let latest = rows.last else { return false }
         switch latest._type {
@@ -1079,9 +1077,9 @@ public actor YaciDevkitChainContext: ChainContext {
             ).ok.body.json
         }
         guard
-            let latest = rows.max(by: {
-                Self.certificateOrder($0.slot, $0.certIndex) < Self.certificateOrder($1.slot, $1.certIndex)
-            })
+            let latest = try Self.sortedByCertificate(rows, "Yaci vote delegation", {
+                ($0.slot, $0.txIndex, $0.certIndex)
+            }).last
         else { return nil }
 
         switch latest.drepType {
@@ -1102,13 +1100,38 @@ public actor YaciDevkitChainContext: ChainContext {
         }
     }
 
-    /// Ordering key for certificate rows: (slot, certificate index).
-    private static func certificateOrder(_ slot: Int64?, _ certIndex: Int64?) -> (Int64, Int64) {
-        (slot ?? 0, certIndex ?? 0)
+    /// Ledger ordering key for certificate rows: (slot, transaction index in the block,
+    /// certificate index in the transaction).
+    ///
+    /// Two certificates in the same block are ordered by their transactions, so the transaction
+    /// index is part of the key. A row that lacks any of the three cannot be placed, and throws
+    /// rather than sorting as 0.
+    static func certificateOrder<C: BinaryInteger>(
+        _ slot: Int64?, _ txIndex: Int32?, _ certIndex: C?, _ what: @autoclosure () -> String
+    ) throws -> (Int64, Int64, Int64) {
+        guard let slot, let txIndex, let certIndex, let cert = Int64(exactly: certIndex) else {
+            throw CardanoChainError.yaciDevkitError(
+                "\(what()) row without slot, tx_index or cert_index cannot be ordered")
+        }
+        return (slot, Int64(txIndex), cert)
     }
 
-    private static func certificateOrder(_ slot: Int64?, _ certIndex: Int32?) -> (Int64, Int64) {
-        (slot ?? 0, Int64(certIndex ?? 0))
+    /// `rows` in ledger certificate order, oldest first.
+    static func sortedByCertificate<Row, C: BinaryInteger>(
+        _ rows: [Row], _ what: String, _ key: (Row) -> (Int64?, Int32?, C?)
+    ) throws -> [Row] {
+        try rows.map { row in
+            let (slot, txIndex, certIndex) = key(row)
+            return (try certificateOrder(slot, txIndex, certIndex, what), row)
+        }
+        .sorted { $0.0 < $1.0 }
+        .map(\.1)
+    }
+
+    /// Ordering key for voting procedures: (slot, index). Yaci's voting-procedure rows carry no
+    /// transaction index, so this key cannot order two votes in the same block.
+    private static func voteOrder(_ slot: Int64?, _ index: Int64?) -> (Int64, Int64) {
+        (slot ?? 0, index ?? 0)
     }
 
     /// Normalise a bech32 or hex pool ID to a `PoolOperator`.
@@ -1144,8 +1167,8 @@ public actor YaciDevkitChainContext: ChainContext {
         }
 
         var latestRegistration: [String: Components.Schemas.PoolRegistration] = [:]
-        for registration in registrations.sorted(by: {
-            Self.certificateOrder($0.slot, $0.certIndex) < Self.certificateOrder($1.slot, $1.certIndex)
+        for registration in try Self.sortedByCertificate(registrations, "Yaci pool registration", {
+            ($0.slot, $0.txIndex, $0.certIndex)
         }) {
             if let poolId = registration.poolId?.lowercased(), !poolId.isEmpty {
                 latestRegistration[poolId] = registration
@@ -1156,7 +1179,13 @@ public actor YaciDevkitChainContext: ChainContext {
         var state: [String: PoolCertificates] = [:]
         for (poolId, registration) in latestRegistration {
             var outstanding = latestRetirement[poolId]
-            if let retirement = outstanding, (retirement.slot ?? 0) < (registration.slot ?? 0) {
+            if let retirement = outstanding,
+                try Self.certificateOrder(
+                    retirement.slot, retirement.txIndex, retirement.certIndex, "Yaci pool retirement")
+                    < Self.certificateOrder(
+                        registration.slot, registration.txIndex, registration.certIndex,
+                        "Yaci pool registration")
+            {
                 // Re-registering after announcing a retirement cancels it.
                 outstanding = nil
             }
@@ -1172,8 +1201,8 @@ public actor YaciDevkitChainContext: ChainContext {
             try await api.client.getRetirements(query: .init(page: page, count: count)).ok.body.json
         }
         var latest: [String: Components.Schemas.PoolRetirement] = [:]
-        for retirement in rows.sorted(by: {
-            Self.certificateOrder($0.slot, $0.certIndex) < Self.certificateOrder($1.slot, $1.certIndex)
+        for retirement in try Self.sortedByCertificate(rows, "Yaci pool retirement", {
+            ($0.slot, $0.txIndex, $0.certIndex)
         }) {
             if let poolId = retirement.poolId?.lowercased(), !poolId.isEmpty {
                 latest[poolId] = retirement
@@ -1652,8 +1681,8 @@ public actor YaciDevkitChainContext: ChainContext {
             try await api.client.getDRepDeRegistrations(query: .init(page: page, count: count, order: .asc))
                 .ok.body.json
         }
-        return (registrations + updates + deregistrations).sorted {
-            Self.certificateOrder($0.slot, $0.certIndex) < Self.certificateOrder($1.slot, $1.certIndex)
+        return try Self.sortedByCertificate(registrations + updates + deregistrations, "Yaci DRep certificate") {
+            ($0.slot, $0.txIndex, $0.certIndex)
         }
     }
 
@@ -1939,7 +1968,7 @@ public actor YaciDevkitChainContext: ChainContext {
         }.filter {
             $0.govActionIndex == index
         }.sorted {
-            Self.certificateOrder($0.slot, $0.index) < Self.certificateOrder($1.slot, $1.index)
+            Self.voteOrder($0.slot, $0.index) < Self.voteOrder($1.slot, $1.index)
         }
 
         var latest: [String: Components.Schemas.VotingProcedure] = [:]
@@ -2454,7 +2483,7 @@ public actor YaciDevkitChainContext: ChainContext {
         hotKeys: [CommitteeColdCredential: String], resigned: Set<CommitteeColdCredential>
     ) {
         enum Event { case authorized(hot: String), resigned }
-        var events: [(order: (Int64, Int64), cold: CommitteeColdCredential, event: Event)] = []
+        var events: [(order: (Int64, Int64, Int64), cold: CommitteeColdCredential, event: Event)] = []
 
         let registrations = try await paginate("get committee registrations") { page, count in
             try await api.client.getCommitteeRegistrations(
@@ -2468,7 +2497,9 @@ public actor YaciDevkitChainContext: ChainContext {
             let hot = try LedgerValues.required(row.hotKey, "Yaci committee registration hot_key")
             let cold = Self.makeCommitteeColdCredential(
                 payload: payload, isScript: row.credType == .scripthash)
-            events.append((Self.certificateOrder(row.slot, row.certIndex), cold, .authorized(hot: hot)))
+            events.append((
+                try Self.certificateOrder(row.slot, row.txIndex, row.certIndex, "Yaci committee registration"),
+                cold, .authorized(hot: hot)))
         }
 
         let deregistrations = try await paginate("get committee deregistrations") { page, count in
@@ -2482,7 +2513,9 @@ public actor YaciDevkitChainContext: ChainContext {
                 "Yaci committee deregistration cold_key")
             let cold = Self.makeCommitteeColdCredential(
                 payload: payload, isScript: row.credType == .scripthash)
-            events.append((Self.certificateOrder(row.slot, row.certIndex), cold, .resigned))
+            events.append((
+                try Self.certificateOrder(row.slot, row.txIndex, row.certIndex, "Yaci committee deregistration"),
+                cold, .resigned))
         }
 
         events.sort { $0.order < $1.order }
