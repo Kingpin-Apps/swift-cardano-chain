@@ -738,8 +738,9 @@ public actor BlockFrostChainContext: ChainContext {
 
     /// Submit a transaction to the blockchain.
     /// - Parameter cbor: The serialized transaction to be submitted.
-    /// - Returns: The transaction hash.
-    /// - Throws: `CardanoChainError.blockfrostError` if the transaction cannot be submitted.
+    /// - Returns: The transaction hash, computed from `cbor`.
+    /// - Throws: `CardanoChainError.transactionFailed` if the transaction cannot be
+    ///   submitted or Blockfrost reports a different transaction id.
     public func submitTxCBOR(cbor: Data) async throws -> String {
         let response = try await api.client.postTxSubmit(
             Operations.PostTxSubmit
@@ -749,12 +750,13 @@ public actor BlockFrostChainContext: ChainContext {
                 )
         )
 
+        let echoed: String
         do {
-            let result = try response.ok.body.json
-            return result
+            echoed = try response.ok.body.json
         } catch {
             throw CardanoChainError.transactionFailed("Failed to submit transaction: \(response)")
         }
+        return try LedgerValues.submittedTransactionId(echoed: echoed, cbor: cbor, "Blockfrost submit")
     }
 
     /// Evaluate execution units of a transaction.
