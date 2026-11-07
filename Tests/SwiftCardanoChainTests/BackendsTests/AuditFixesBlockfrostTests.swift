@@ -26,15 +26,16 @@ private final class BlockfrostRequestLog: @unchecked Sendable {
 }
 
 /// Answers the operations `respond` returns a body for, and everything else
-/// from `MockTransport`.
+/// from `fallback`.
 private struct ScriptedBlockfrostTransport: ClientTransport {
     typealias Responder = @Sendable (_ operation: String, _ request: HTTPRequest) throws -> Data?
 
     let respond: Responder
     let log = BlockfrostRequestLog()
-    private let fallback = MockTransport()
+    private let fallback: any ClientTransport
 
-    init(_ respond: @escaping Responder) {
+    init(fallback: any ClientTransport = MockTransport(), _ respond: @escaping Responder) {
+        self.fallback = fallback
         self.respond = respond
     }
 
@@ -314,5 +315,30 @@ struct AuditFixesBlockfrostTests {
         #expect(votes.dRepVotes.first?.vote == .abstain)
         #expect(votes.stakePoolVotes.count == 1)
         #expect(votes.stakePoolVotes.first?.vote == Vote.no)
+    }
+
+    // MARK: stakePoolInfo
+
+    @Test("stakePoolInfo(poolId:strict: true) throws when the pool metadata cannot be fetched")
+    func stakePoolInfoStrict() async throws {
+        // Nothing listens on the discard port, so the fetch fails at once.
+        let transport = ScriptedBlockfrostTransport(fallback: BlockfrostPoolMockTransport()) { operation, _ in
+            guard operation == "get/pools/{pool_id}/metadata" else { return nil }
+            return json("""
+                {"pool_id": "\(poolBech32)", "hex": "0f292fcaa02b8b2f9b3c8f9fd8e0bb21abedb692a6d5058df3ef2735",
+                 "url": "http://127.0.0.1:9/metadata.json",
+                 "hash": "9a1c27f8a16e560a3b6d574e0fe6e573c15e3b6f65cf8e0f7c2c31f5e9fc2b4a",
+                 "ticker": "TEST", "name": "Test Pool", "description": "A test pool", "homepage": "https://example.com"}
+                """)
+        }
+        let context = try await blockfrostContext(transport)
+
+        await #expect(throws: (any Error).self) {
+            _ = try await context.stakePoolInfo(poolId: poolBech32, strict: true)
+        }
+        let lenient = try await context.stakePoolInfo(poolId: poolBech32, strict: false)
+        #expect(lenient.poolParams.poolMetadata?.url != nil)
+        let defaulted = try await context.stakePoolInfo(poolId: poolBech32)
+        #expect(defaulted.poolParams.poolMetadata?.url != nil)
     }
 }

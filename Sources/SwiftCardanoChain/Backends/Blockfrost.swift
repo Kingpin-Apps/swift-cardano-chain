@@ -947,10 +947,27 @@ public actor BlockFrostChainContext: ChainContext {
     }
 
     /// Get the stake pool information.
+    ///
+    /// Off-chain metadata problems (unreachable, malformed, or not matching the
+    /// registered hash) are tolerated: the on-chain parameters are still
+    /// returned, with the registered metadata URL and hash.
     /// - Parameter poolId: The pool ID (Bech32).
     /// - Returns: `StakePoolInfo` object.
     /// - Throws: `CardanoChainError.blockfrostError` if the pool info cannot be fetched.
     public func stakePoolInfo(poolId: String) async throws -> StakePoolInfo {
+        try await stakePoolInfo(poolId: poolId, strict: false)
+    }
+
+    /// Get the stake pool information.
+    /// - Parameters:
+    ///   - poolId: The pool ID (Bech32).
+    ///   - strict: When `true`, the pool's off-chain metadata is downloaded and its
+    ///     hash verified, and any failure to fetch or verify it throws. When
+    ///     `false`, metadata problems are tolerated and the on-chain parameters
+    ///     are still returned.
+    /// - Returns: `StakePoolInfo` object.
+    /// - Throws: `CardanoChainError.blockfrostError` if the pool info cannot be fetched.
+    public func stakePoolInfo(poolId: String, strict: Bool) async throws -> StakePoolInfo {
         // 1. Get basic pool info
         let poolResponse = try await api.client.getPoolsPoolId(
             Operations.GetPoolsPoolId.Input(
@@ -992,7 +1009,7 @@ public actor BlockFrostChainContext: ChainContext {
                         url: url,
                         poolMetadataHash: hash
                     )
-                } catch {
+                } catch where !strict {
                     poolMetadata = try PoolMetadata(
                         url: url,
                         poolMetadataHash: hash
