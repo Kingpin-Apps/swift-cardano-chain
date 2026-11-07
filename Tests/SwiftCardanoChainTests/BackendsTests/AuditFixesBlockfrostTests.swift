@@ -512,4 +512,24 @@ struct AuditFixesBlockfrostTests {
         let script = try #require(utxos.first?.output.script)
         #expect(try scriptHash(script: script).payload.toHex == BlockfrostNativeScriptMockTransport.scriptHash)
     }
+
+    // MARK: era
+
+    @Test("era() follows the protocol version, not the mainnet epoch table", arguments: [
+        SwiftCardanoCore.Network.preview, .preprod, .mainnet,
+    ])
+    func eraFromProtocolVersion(_ network: SwiftCardanoCore.Network) async throws {
+        // Epoch 5 is Byron on mainnet's table; the served protocol version (10) is Conway.
+        let transport = ScriptedBlockfrostTransport { operation, _ in
+            guard operation == "get/epochs/latest" else { return nil }
+            return try JSONEncoder().encode(
+                Components.Schemas.EpochContent(
+                    epoch: 5, startTime: 0, endTime: Int(Date().timeIntervalSince1970) + 3600,
+                    firstBlockTime: 0, lastBlockTime: 0, blockCount: 0, txCount: 0,
+                    output: "0", fees: "0", activeStake: nil
+                ))
+        }
+        let context = try await blockfrostContext(transport, network: network)
+        #expect(try await context.era() == .conway)
+    }
 }

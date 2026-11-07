@@ -94,8 +94,10 @@ public actor BlockFrostChainContext: ChainContext {
         _network.networkId
     }
 
+    /// The current era, from the protocol version, which is the same on every
+    /// network (epoch numbers are not).
     public func era() async throws -> Era? {
-        Era.fromEpoch(epoch: try await epoch().checked("Blockfrost epoch"))
+        LedgerValues.era(protocolMajor: try await protocolParameters().protocolVersion.major)
     }
 
     public func epoch() async throws -> Int {
