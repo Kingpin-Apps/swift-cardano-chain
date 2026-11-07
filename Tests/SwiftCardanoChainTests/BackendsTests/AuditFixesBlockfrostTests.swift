@@ -1,0 +1,94 @@
+import BigInt
+import Foundation
+import HTTPTypes
+import OpenAPIRuntime
+import SwiftBlockfrostAPI
+import SwiftCardanoCore
+import Testing
+
+@testable import SwiftCardanoChain
+
+// MARK: - Helpers
+
+/// Every request a scripted transport saw, in order.
+private final class BlockfrostRequestLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [(operation: String, path: String)] = []
+
+    func add(_ operation: String, _ path: String) {
+        lock.withLock { entries.append((operation, path)) }
+    }
+
+    func paths(_ operation: String) -> [String] {
+        lock.withLock { entries.filter { $0.operation == operation }.map(\.path) }
+    }
+}
+
+/// Answers the operations `respond` returns a body for, and everything else
+/// from `MockTransport`.
+private struct ScriptedBlockfrostTransport: ClientTransport {
+    typealias Responder = @Sendable (_ operation: String, _ request: HTTPRequest) throws -> Data?
+
+    let respond: Responder
+    let log = BlockfrostRequestLog()
+    private let fallback = MockTransport()
+
+    init(_ respond: @escaping Responder) {
+        self.respond = respond
+    }
+
+    func send(
+        _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String
+    ) async throws -> (HTTPResponse, HTTPBody?) {
+        log.add(operationID, request.path ?? "")
+        if let data = try respond(operationID, request) {
+            return (HTTPResponse(status: .ok, headerFields: [.contentType: "application/json"]), .init(data))
+        }
+        return try await fallback.send(request, body: body, baseURL: baseURL, operationID: operationID)
+    }
+}
+
+/// A query parameter of a request.
+private func queryValue(_ request: HTTPRequest, _ name: String) -> String? {
+    URLComponents(string: request.path ?? "")?.queryItems?.first { $0.name == name }?.value
+}
+
+private func blockfrostContext(
+    _ transport: ScriptedBlockfrostTransport, network: SwiftCardanoCore.Network = .preview
+) async throws -> BlockFrostChainContext {
+    try await BlockFrostChainContext(
+        projectId: "fake-project-id",
+        network: network,
+        client: Client(
+            serverURL: URL(string: "https://cardano-\(network.description).blockfrost.io/api/v0")!,
+            transport: transport
+        )
+    )
+}
+
+private func json(_ text: String) -> Data { Data(text.utf8) }
+
+private let poolBech32 = "pool1pu5jlj4q9w9jlxeu370a3c9myx47md5j5m2str0naunn2q3lkdy"
+
+// MARK: - Tests
+
+@Suite("Blockfrost audit fixes")
+struct AuditFixesBlockfrostTests {
+
+    // MARK: kesPeriodInfo
+
+    @Test("kesPeriodInfo throws when the pool has never minted a block")
+    func kesPeriodInfoNoBlocks() async throws {
+        let transport = ScriptedBlockfrostTransport { operation, _ in
+            operation == "get/pools/{pool_id}/blocks" ? json("[]") : nil
+        }
+        let context = try await blockfrostContext(transport)
+        let pool = try PoolOperator(from: poolBech32)
+        await #expect {
+            _ = try await context.kesPeriodInfo(pool: pool, opCert: nil)
+        } throws: { error in
+            guard case .blockfrostError = error as? CardanoChainError else { return false }
+            return true
+        }
+    }
+}

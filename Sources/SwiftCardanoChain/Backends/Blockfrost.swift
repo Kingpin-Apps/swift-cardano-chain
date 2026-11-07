@@ -869,7 +869,9 @@ public actor BlockFrostChainContext: ChainContext {
             )
         )
 
-        let latestMintedBlock = try latestMintedBlockResponse.ok.body.json[0]
+        guard let latestMintedBlock = try latestMintedBlockResponse.ok.body.json.first else {
+            throw CardanoChainError.blockfrostError("Pool \(try pool.id(.bech32)) has not minted a block")
+        }
 
         let blockInfoResponse = try await api.client.getBlocksHashOrNumber(
             Operations.GetBlocksHashOrNumber.Input(
