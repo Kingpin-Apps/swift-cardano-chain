@@ -718,10 +718,23 @@ public actor YaciDevkitChainContext: ChainContext {
         let output = try await perform("get UTxO \(txHash)#\(index)") {
             try await api.client.getUtxo(path: .init(txHash: txHash, index: index))
         }
-        guard case .ok(let ok) = output else { return nil }
-        let row = try ok.body.json
+        // Only an explicit 404 means Yaci has not indexed the output; any other status is a
+        // provider failure, not an answer.
+        let row: Components.Schemas.AddressUtxo
+        switch output {
+        case .ok(let ok):
+            row = try ok.body.json
+        case .undocumented(statusCode: 404, _):
+            return nil
+        case .undocumented(let statusCode, let payload):
+            throw CardanoChainError.yaciDevkitError(
+                "Failed to get UTxO \(txHash)#\(index): HTTP \(statusCode): \(await Self.text(of: payload))"
+            )
+        }
 
-        guard let address = row.ownerAddr, !address.isEmpty else { return nil }
+        guard let address = row.ownerAddr, !address.isEmpty else {
+            throw CardanoChainError.yaciDevkitError("Yaci UTxO \(txHash)#\(index) has no owner address")
+        }
 
         // Yaci's client reads these quantities as Int, so one above Int.max
         // cannot arrive here.
