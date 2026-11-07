@@ -212,5 +212,35 @@ struct AuditFixesKoiosTests {
             _ = try await context.submitTxCBOR(cbor: Data([0xde, 0xad, 0xbe, 0xef]))
         }
     }
+
+    // MARK: Evaluation fails closed
+
+    static let failedEvaluations: [String] = [
+        // A JSON-RPC error.
+        #"{"jsonrpc": "2.0", "method": "evaluateTransaction", "error": {"code": 3010, "message": "Some scripts failed"}}"#,
+        // No result at all.
+        #"{"jsonrpc": "2.0", "method": "evaluateTransaction"}"#,
+        // A result that is not a list.
+        #"{"jsonrpc": "2.0", "method": "evaluateTransaction", "result": {"EvaluationFailure": {}}}"#,
+        // An entry with no budget.
+        #"{"jsonrpc": "2.0", "result": [{"validator": {"purpose": "spend", "index": 0}}]}"#,
+        // A negative budget.
+        #"{"jsonrpc": "2.0", "result": [{"validator": {"purpose": "spend", "index": 0}, "budget": {"memory": -1, "cpu": 5}}]}"#,
+    ]
+
+    @Test("A failed or unreadable evaluation throws instead of returning no budgets", arguments: failedEvaluations)
+    func evaluationFailsClosed(body: String) async throws {
+        let context = try await Self.context(["ogmios": body])
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.evaluateTxCBOR(cbor: Data([0x84]))
+        }
+    }
+
+    @Test("A readable evaluation still returns its budgets")
+    func evaluationSucceeds() async throws {
+        let units = try await Self.context().evaluateTxCBOR(cbor: Data([0x84]))
+        #expect(units.count == 1)
+        #expect(units.values.first == ExecutionUnits(mem: 1_000_000, steps: 500_000_000))
+    }
 }
 

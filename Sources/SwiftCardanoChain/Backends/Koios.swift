@@ -736,28 +736,38 @@ public actor KoiosChainContext: ChainContext {
         switch result {
         case .ok(let okResponse):
             do {
-                let evaluationResultsJSON = try okResponse.body.json
-
-                if let evaluationResults = evaluationResultsJSON.value["result"] as? [[String: Any]]
-                {
-                    for evaluationResult in evaluationResults {
-                        if let validator = evaluationResult["validator"] as? [String: Any],
-                            let purpose = validator["purpose"] as? String,
-                            let index = validator["index"] as? Int,
-                            let budget = evaluationResult["budget"] as? [String: Any],
-                            let memory = budget["memory"] as? Int,
-                            let cpu = budget["cpu"] as? Int
-                        {
-                            // Ogmios purpose names, keyed the way the transaction builder looks them up.
-                            let key = try LedgerValues.redeemerKey(purpose: purpose, index: index, "Koios evaluation")
-
-                            returnVal[key] = ExecutionUnits(
-                                mem: Int64(memory),
-                                steps: Int64(cpu)
-                            )
-                        }
-                    }
+                let body = try okResponse.body.json.value
+                // A JSON-RPC failure, or any body that is not a list of
+                // results, is a failed evaluation, never an empty success.
+                if let error = body["error"], let error {
+                    throw CardanoChainError.transactionFailed("Koios evaluation failed: \(String(describing: error))")
                 }
+                guard let evaluationResults = body["result"] as? [[String: Any]] else {
+                    throw CardanoChainError.koiosError("Unexpected evaluation response: \(body)")
+                }
+                for evaluationResult in evaluationResults {
+                    guard let validator = evaluationResult["validator"] as? [String: Any],
+                        let purpose = validator["purpose"] as? String,
+                        let index = validator["index"] as? Int,
+                        let budget = evaluationResult["budget"] as? [String: Any],
+                        let memory = budget["memory"] as? Int,
+                        let cpu = budget["cpu"] as? Int
+                    else {
+                        throw CardanoChainError.koiosError("Unreadable evaluation entry: \(evaluationResult)")
+                    }
+                    // Ogmios purpose names, keyed the way the transaction builder looks them up.
+                    let key = try LedgerValues.redeemerKey(purpose: purpose, index: index, "Koios evaluation")
+
+                    // Execution units are natural numbers; a negative budget is refused.
+                    let mem: UInt64 = try memory.checked("Koios evaluation memory")
+                    let steps: UInt64 = try cpu.checked("Koios evaluation cpu")
+                    returnVal[key] = ExecutionUnits(
+                        mem: try mem.checked("Koios evaluation memory"),
+                        steps: try steps.checked("Koios evaluation cpu")
+                    )
+                }
+            } catch let error as CardanoChainError {
+                throw error
             } catch {
                 throw CardanoChainError.koiosError("Failed to parse evaluation response: \(error)")
             }
