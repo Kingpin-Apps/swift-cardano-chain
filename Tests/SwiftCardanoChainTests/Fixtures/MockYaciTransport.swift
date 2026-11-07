@@ -78,7 +78,7 @@ enum YaciMockData {
             """
         // Splice the block in after the opening brace.
         guard let brace = base.firstIndex(of: "{") else { return base }
-        return base.prefix(through: brace) + staking + base.suffix(from: base.index(after: brace))
+        return String(base.prefix(through: brace)) + staking + String(base.suffix(from: base.index(after: brace)))
     }
 }
 
