@@ -60,4 +60,17 @@ struct AuditFixesYaciTests {
         let input = try indexedInput
         await #expect(throws: CardanoChainError.self) { _ = try await context.utxo(input: input) }
     }
+
+    // MARK: - stakeAddressInfo account failure
+
+    @Test("stakeAddressInfo throws when the account endpoint fails, instead of reporting unregistered",
+          arguments: [500, 404, 401])
+    func stakeAccountFailureThrows(_ status: Int) async throws {
+        let context = try makeContext(
+            transport: MockYaciTransport(failing: ["getStakeAccountDetails": status]))
+        let address = try Address(from: .string(YaciMockData.stakeAddress))
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.stakeAddressInfo(address: address)
+        }
+    }
 }

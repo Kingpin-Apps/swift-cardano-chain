@@ -1010,10 +1010,16 @@ public actor YaciDevkitChainContext: ChainContext {
         let output = try await perform("get stake account \(bech32)") {
             try await api.client.getStakeAccountDetails(path: .init(stakeAddress: bech32))
         }
-        guard case .ok(let ok) = output else {
-            return [StakeAddressInfo(active: false, address: bech32, rewardAccountBalance: 0)]
+        // A failed account read is not an unregistered, empty account.
+        let info: Components.Schemas.StakeAccountInfo
+        switch output {
+        case .ok(let ok):
+            info = try ok.body.json
+        case .undocumented(let statusCode, let payload):
+            throw CardanoChainError.yaciDevkitError(
+                "Failed to get stake account \(bech32): HTTP \(statusCode): \(await Self.text(of: payload))"
+            )
         }
-        let info = try ok.body.json
 
         var stakeDelegation: PoolOperator? = nil
         if let poolId = info.poolId, !poolId.isEmpty {

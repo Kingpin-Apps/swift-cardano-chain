@@ -294,7 +294,9 @@ struct YaciDevkitChainContextTests {
         #expect(params.costModels.PlutusV3.count == 251)
     }
 
-    static let failingCertificateLogs: [String] = ["getStakeRegistrations", "getDelegationsByAddress"]
+    static let failingCertificateLogs: [String] = [
+        "getStakeRegistrations", "getDelegationsByAddress", "getStakeAccountDetails",
+    ]
 
     @Test("stakeAddressInfo throws when a certificate log cannot be read, instead of reporting unregistered",
           arguments: failingCertificateLogs)
