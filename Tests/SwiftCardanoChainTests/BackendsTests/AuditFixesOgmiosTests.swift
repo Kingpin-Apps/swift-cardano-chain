@@ -97,4 +97,34 @@ struct AuditFixesOgmiosTests {
         #expect(option == expected)
         #expect(utxos.first?.output.datumHash == nil)
     }
+
+    // MARK: Native reference scripts
+
+    /// `[0, keyHash]`: a ScriptPubkey native script.
+    static let nativeScriptCBOR = "8200581c" + String(repeating: "ab", count: 28)
+
+    @Test("An Ogmios native reference script is decoded from its cbor")
+    func nativeScriptFromCBOR() async throws {
+        // SwiftOgmios types `json` as a String, so the schema's clause object
+        // cannot reach this code yet; the cbor is what is read.
+        let script = #""script":{"language":"native","json":"{}","cbor":"\#(Self.nativeScriptCBOR)"}"#
+        let context = try await utxoContext([utxoEntry(extra: script)])
+        let utxos = try await context.utxos(address: try Address(from: .string(fixtureAddress)))
+        let decoded = try #require(utxos.first?.output.script)
+        let expected = try NativeScript.fromCBOR(data: Data(hex: Self.nativeScriptCBOR))
+        guard case .nativeScript(let native) = decoded else {
+            Issue.record("Expected a native script, got \(decoded)")
+            return
+        }
+        #expect(native == expected)
+    }
+
+    @Test("An Ogmios native reference script without cbor throws a clear error")
+    func nativeScriptWithoutCBORThrows() async throws {
+        let script = #""script":{"language":"native","json":"{\"clause\":\"signature\"}"}"#
+        let context = try await utxoContext([utxoEntry(extra: script)])
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.utxos(address: try Address(from: .string(fixtureAddress)))
+        }
+    }
 }

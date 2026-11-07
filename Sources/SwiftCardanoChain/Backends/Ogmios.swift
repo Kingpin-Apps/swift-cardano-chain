@@ -703,9 +703,18 @@ public actor OgmiosChainContext: ChainContext {
     private func convertScript(_ script: SwiftOgmios.Script) throws -> ScriptType {
         switch script {
         case .native(let nativeScript):
-            let jsonData = nativeScript.json.data(using: .utf8)!
-            let native = try JSONDecoder().decode(NativeScript.self, from: jsonData)
-            return .nativeScript(native)
+            // Ogmios's `json` is its own clause form, which core's NativeScript
+            // decoder does not read; the ledger bytes in `cbor` are exact.
+            guard let cbor = nativeScript.cbor else {
+                throw CardanoChainError.valueError(
+                    "Ogmios native script has no cbor; query Ogmios with --include-script-cbor")
+            }
+            let data = try LedgerValues.hexBytes(cbor, "Ogmios native script cbor")
+            do {
+                return .nativeScript(try NativeScript.fromCBOR(data: data))
+            } catch {
+                throw CardanoChainError.valueError("Ogmios native script cbor does not decode: \(error)")
+            }
 
         case .plutus(let plutusScript):
             let data = try LedgerValues.hexBytes(plutusScript.cbor, "Ogmios script cbor")
