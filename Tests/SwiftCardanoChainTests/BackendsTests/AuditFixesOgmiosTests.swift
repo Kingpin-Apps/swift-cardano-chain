@@ -312,4 +312,33 @@ struct AuditFixesOgmiosTests {
         let defaulted = try await context.stakePoolInfo(poolId: poolId)
         #expect(defaulted.poolParams.poolMetadata?.url != nil)
     }
+
+    // MARK: submitTxCBOR
+
+    @Test("Ogmios submitTxCBOR returns the submitted transaction's own id")
+    func submitReturnsLocalId() async throws {
+        let context = try await createMockOgmiosChainContext()
+        let cbor = Data(hex: try ChainFixtures.mapRedeemerTransactionHex())
+        let id = try await context.submitTxCBOR(cbor: cbor)
+        #expect(id == ChainFixtures.mapRedeemerTransactionId)
+    }
+
+    @Test("Ogmios submitTxCBOR throws when Ogmios echoes another transaction's id")
+    func submitMismatchedEchoThrows() async throws {
+        let other = String(repeating: "a3", count: 32)
+        let body = rpc("submitTransaction", result: #"{"transaction":{"id":"\#(other)"}}"#)
+        let context = try await makeContext(RecordingOgmiosHTTPConnection(overrides: ["submitTransaction": body]))
+        let cbor = Data(hex: try ChainFixtures.mapRedeemerTransactionHex())
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.submitTxCBOR(cbor: cbor)
+        }
+    }
+
+    @Test("Ogmios submitTxCBOR refuses bytes that are not a transaction")
+    func submitNonTransactionThrows() async throws {
+        let context = try await createMockOgmiosChainContext()
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.submitTxCBOR(cbor: Data(hex: "deadbeef01020304"))
+        }
+    }
 }

@@ -360,7 +360,7 @@ enum OgmiosMockData {
           "method": "submitTransaction",
           "result": {
             "transaction": {
-              "id": "a3edaf9627d81c28a51a729b370f97452f485c70b8ac9dca15791e0ae26618ae"
+              "id": "f5cd70603aedb09e99c454f56f7afa59ad67c1def54d9022b70b8550a7b60700"
             }
           },
           "id": null

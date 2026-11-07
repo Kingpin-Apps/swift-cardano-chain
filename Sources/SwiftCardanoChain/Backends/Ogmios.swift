@@ -440,7 +440,8 @@ public actor OgmiosChainContext: ChainContext {
             params: submitParams
         )
 
-        return response.transaction.id
+        return try LedgerValues.submittedTransactionId(
+            echoed: response.transaction.id, cbor: cbor, "Ogmios submitTransaction")
     }
 
     /// Evaluates execution units for a transaction.

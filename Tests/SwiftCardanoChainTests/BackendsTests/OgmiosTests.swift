@@ -356,10 +356,10 @@ struct OgmiosChainContextTests {
     @Test("Test submitTxCBOR via mock client")
     func testSubmitTxCBORViaMockClient() async throws {
         let context = try await createMockOgmiosChainContext()
-        let cbor = Data(hex: "deadbeef01020304")
+        let cbor = Data(hex: try ChainFixtures.mapRedeemerTransactionHex())
         let txId = try await context.submitTxCBOR(cbor: cbor)
 
-        #expect(txId == "a3edaf9627d81c28a51a729b370f97452f485c70b8ac9dca15791e0ae26618ae")
+        #expect(txId == ChainFixtures.mapRedeemerTransactionId)
     }
 
     @Test("Test evaluateTxCBOR via mock client")
@@ -511,16 +511,16 @@ struct OgmiosChainContextTests {
     @Test("Test submitTx with bytes TransactionData")
     func testSubmitTxWithBytes() async throws {
         let context = try await createMockOgmiosChainContext()
-        let cbor = Data(hex: "deadbeef01020304")
+        let cbor = Data(hex: try ChainFixtures.mapRedeemerTransactionHex())
         let txId = try await context.submitTx(tx: .bytes(cbor))
-        #expect(txId == "a3edaf9627d81c28a51a729b370f97452f485c70b8ac9dca15791e0ae26618ae")
+        #expect(txId == ChainFixtures.mapRedeemerTransactionId)
     }
 
     @Test("Test submitTx with hex string TransactionData")
     func testSubmitTxWithString() async throws {
         let context = try await createMockOgmiosChainContext()
-        let txId = try await context.submitTx(tx: .string("deadbeef01020304"))
-        #expect(txId == "a3edaf9627d81c28a51a729b370f97452f485c70b8ac9dca15791e0ae26618ae")
+        let txId = try await context.submitTx(tx: .string(try ChainFixtures.mapRedeemerTransactionHex()))
+        #expect(txId == ChainFixtures.mapRedeemerTransactionId)
     }
 
     @Test("Test ChainContext description")
