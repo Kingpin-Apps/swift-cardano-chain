@@ -934,11 +934,24 @@ public actor OgmiosChainContext: ChainContext {
         try LedgerValues.nonNegativeInterval(text: ratio.value, "Ogmios \(what)")
     }
 
-    /// Get the stake pool information.
+    /// Get the stake pool information, tolerating off-chain metadata problems.
     /// - Parameter poolId: The pool ID (Bech32).
     /// - Returns: `StakePoolInfo` object.
     /// - Throws: `CardanoChainError.operationError` if the pool info cannot be fetched.
     public func stakePoolInfo(poolId: String) async throws -> StakePoolInfo {
+        try await stakePoolInfo(poolId: poolId, strict: false)
+    }
+
+    /// Get the stake pool information.
+    /// - Parameters:
+    ///   - poolId: The pool ID (Bech32).
+    ///   - strict: When `true`, the pool's off-chain metadata is downloaded and its
+    ///     hash verified, and any failure (unreachable URL or hash mismatch) is fatal.
+    ///     When `false`, metadata problems are tolerated and the on-chain parameters
+    ///     are still returned.
+    /// - Returns: `StakePoolInfo` object.
+    /// - Throws: `CardanoChainError.operationError` if the pool info cannot be fetched.
+    public func stakePoolInfo(poolId: String, strict: Bool) async throws -> StakePoolInfo {
         // Fetch all stake pools and find the matching one
         // Note: Ideally we should use query filtering if SwiftOgmios supports it.
         let response = try await client.ledgerStateQuery.stakePools.result(
@@ -993,16 +1006,20 @@ public actor OgmiosChainContext: ChainContext {
             let hashData = try LedgerValues.hash32(hex: metadataHash.description, "Ogmios pool metadata hash")
             let url = try LedgerValues.url(metadataUrl, "Ogmios pool metadata URL")
             let hash = PoolMetadataHash(payload: hashData)
-            do {
-                poolMetadata = try await PoolMetadata.fetch(
-                    url: url,
-                    poolMetadataHash: hash
-                )
-            } catch {
-                poolMetadata = try PoolMetadata(
-                    url: url,
-                    poolMetadataHash: hash
-                )
+            if strict {
+                poolMetadata = try await PoolMetadata.fetch(url: url, poolMetadataHash: hash)
+            } else {
+                do {
+                    poolMetadata = try await PoolMetadata.fetch(
+                        url: url,
+                        poolMetadataHash: hash
+                    )
+                } catch {
+                    poolMetadata = try PoolMetadata(
+                        url: url,
+                        poolMetadataHash: hash
+                    )
+                }
             }
         }
 

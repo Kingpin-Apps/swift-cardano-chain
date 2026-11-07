@@ -290,4 +290,26 @@ struct AuditFixesOgmiosTests {
         #expect(info.onChainOpCertCount == 6)
         #expect(info.nextChainOpCertCount == 7)
     }
+
+    // MARK: stakePoolInfo strict
+
+    @Test("Ogmios stakePoolInfo strict mode fails when the metadata cannot be fetched")
+    func stakePoolInfoStrict() async throws {
+        // A loopback port nothing listens on: the fetch fails at once, offline.
+        let original = String(decoding: OgmiosMockData.stakePools, as: UTF8.self)
+        let unreachable = original.replacingOccurrences(
+            of: "https://example.com/pool-metadata.json", with: "http://127.0.0.1:1/pool-metadata.json")
+        #expect(unreachable != original)
+        let context = try await makeContext(
+            RecordingOgmiosHTTPConnection(overrides: ["queryLedgerState/stakePools": Data(unreachable.utf8)]))
+        let poolId = "pool1qqa8tkycj4zck4sy7n8mqr22x5g7tvm8hnp9st95wmuvvtw28th"
+
+        await #expect(throws: (any Error).self) {
+            _ = try await context.stakePoolInfo(poolId: poolId, strict: true)
+        }
+        let lenient = try await context.stakePoolInfo(poolId: poolId, strict: false)
+        #expect(lenient.poolParams.poolMetadata?.url != nil)
+        let defaulted = try await context.stakePoolInfo(poolId: poolId)
+        #expect(defaulted.poolParams.poolMetadata?.url != nil)
+    }
 }
