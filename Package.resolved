@@ -1,5 +1,5 @@
 {
-  "originHash" : "b797d7267ce5d04890db27ecf549bc7b08233c223c33d7cc47517c7bb1e972ee",
+  "originHash" : "6400c743136fee340b94cbcb6fdd9c20bb005dbd951ecf26f4a7a84dcfd6e783",
   "pins" : [
     {
       "identity" : "base32",
@@ -195,8 +195,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Kingpin-Apps/swift-cardano-uplc.git",
       "state" : {
-        "revision" : "85c58ccc5a9998548a5690252f5abd0aa311e9b0",
-        "version" : "0.8.3"
+        "revision" : "935e0397b9626dd1957b178dd77e93c1292a9d4c",
+        "version" : "0.8.4"
       }
     },
     {
@@ -465,8 +465,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/21-DOT-DEV/swift-secp256k1",
       "state" : {
-        "revision" : "bcd6dd8e615ce243eab7097f213c8c4b39305a2e",
-        "version" : "0.24.0"
+        "revision" : "ba04e9db3567bf345af7334b8e9be5727a73cc42",
+        "version" : "0.25.1"
       }
     },
     {
