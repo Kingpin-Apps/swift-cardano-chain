@@ -10,6 +10,9 @@ SwiftCardanoChain provides a single ``ChainContext`` protocol and nine concrete 
 |---|---|
 | ``BlockFrostChainContext`` | Cloud API — no local node required |
 | ``KoiosChainContext`` | Decentralised community API — no local node required |
+| ``DemeterChainContext`` | Demeter's Blockfrost-compatible API (TxPipe, Dolos) — the replacement Blockfrost recommends |
+| ``IagonInsightChainContext`` | Iagon Insight's Blockfrost-compatible API — mainnet and preprod only |
+| ``NexusChainContext`` | GeroWallet Nexus's Blockfrost-compatible API, with its own account endpoint |
 | ``OgmiosChainContext`` | A node through the Ogmios WebSocket/HTTP bridge |
 | ``KupoChainContext`` | Kupo chain index, alone or wrapping another context |
 | ``UTxORPCChainContext`` | UTxO RPC (gRPC): cardano-node 11.x's built-in server, Dolos, Demeter, or cardano-node-api |
@@ -405,6 +408,10 @@ unwrapped, so keep the final `catch`.
 
 - ``BlockFrostChainContext``
 - ``KoiosChainContext``
+- ``DemeterChainContext``
+- ``IagonInsightChainContext``
+- ``NexusChainContext``
+- ``BlockfrostCompatibleChainContext``
 
 ### Node and Indexer Contexts
 
@@ -428,6 +435,7 @@ unwrapped, so keep the final `catch`.
 ### Chain Context Guides
 
 - <doc:Using-BlockFrost>
+- <doc:Using-Blockfrost-Compatible>
 - <doc:Using-Koios>
 - <doc:Using-Ogmios>
 - <doc:Using-Kupo>

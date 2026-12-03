@@ -49,13 +49,16 @@ Package traits need `swift-tools-version: 6.1` or later in your manifest:
 
 ## Overview
 
-SwiftCardanoChain provides a single `ChainContext` protocol and nine concrete implementations.
+SwiftCardanoChain provides a single `ChainContext` protocol and twelve concrete implementations.
 Pick the one that matches your environment — the rest of your code stays the same.
 
 | Context | When to use |
 |---|---|
 | `BlockFrostChainContext` | Cloud API — no local node required |
 | `KoiosChainContext` | Decentralised community API — no local node required |
+| `DemeterChainContext` | Demeter's Blockfrost-compatible API (TxPipe, Dolos) — the replacement Blockfrost recommends |
+| `IagonInsightChainContext` | Iagon Insight's Blockfrost-compatible API — mainnet and preprod only |
+| `NexusChainContext` | GeroWallet Nexus's Blockfrost-compatible API, with its own account endpoint |
 | `OgmiosChainContext` | A node through the Ogmios WebSocket/HTTP bridge |
 | `KupoChainContext` | Kupo chain index, alone or wrapping another context |
 | `UTxORPCChainContext` | UTxO RPC (gRPC): cardano-node 11.x's built-in server, Dolos, Demeter, or cardano-node-api |
@@ -95,6 +98,26 @@ let context = try await BlockFrostChainContext(
 ```
 
 Supports `.mainnet`, `.preprod` and `.preview`.
+
+### Blockfrost-compatible providers (Demeter, Iagon Insight, Nexus)
+
+Blockfrost.io is shutting down: preview closes 2026-12-15, preprod 2026-12-30 and mainnet
+2027-01-31. These providers serve the same API, and each has its own context:
+
+```swift
+let demeter = try await DemeterChainContext(apiKey: "dmtr_...", network: .preprod)   // or DEMETER_API_KEY
+let iagon   = try await IagonInsightChainContext(apiKey: "iagi_...", network: .mainnet) // or IAGON_API_KEY
+let nexus   = try await NexusChainContext(apiKey: "nxs_...", network: .preview)       // or NEXUS_API_KEY
+```
+
+| Provider | Networks | Not served |
+|---|---|---|
+| Demeter | mainnet, preprod, preview (one network per key) | mempool, IPFS, webhooks |
+| Iagon Insight | mainnet, preprod | IPFS; no preview network |
+| Nexus | mainnet, preprod, preview (one network per key) | pool history, webhooks; stake accounts come from Nexus's own API |
+
+To point `BlockFrostChainContext` at any other Blockfrost-compatible server (a self-hosted
+Dolos or Yaci Store), pass `basePath`.
 
 ### Koios (Community API — No Local Node)
 
