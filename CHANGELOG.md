@@ -1,3 +1,11 @@
+## 0.18.0 (2026-12-08)
+
+### Feat
+
+- Nexus governance, committee and stake distributions; Iagon govActionInfo
+- Iagon Insight and Nexus contexts on their native APIs
+- add Demeter, Iagon Insight and Nexus chain contexts
+
 ## 0.17.1 (2026-11-18)
 
 ### Fix
