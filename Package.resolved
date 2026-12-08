@@ -299,6 +299,15 @@
       }
     },
     {
+      "identity" : "swift-iagon-insight-api",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Kingpin-Apps/swift-iagon-insight-api.git",
+      "state" : {
+        "revision" : "4e381cf5f1fafb50ca52b3d2ecc4a86db05ddaeb",
+        "version" : "0.2.0"
+      }
+    },
+    {
       "identity" : "swift-kes",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Kingpin-Apps/swift-kes.git",
@@ -359,6 +368,15 @@
       "state" : {
         "revision" : "be05b4970ec37295f9a0605ae57a927a37b4feaf",
         "version" : "2.0.0"
+      }
+    },
+    {
+      "identity" : "swift-nexus-api",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/Kingpin-Apps/swift-nexus-api.git",
+      "state" : {
+        "revision" : "eb7c2dfa16e5307b76fb958fba9a6a83cfdce4d6",
+        "version" : "0.1.1"
       }
     },
     {

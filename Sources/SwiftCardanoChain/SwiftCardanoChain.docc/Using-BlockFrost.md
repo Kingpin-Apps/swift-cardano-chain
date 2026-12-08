@@ -2,7 +2,7 @@
 
 Connect to the Cardano blockchain through the BlockFrost cloud API — no local node required.
 
-> Important: Blockfrost.io is shutting down: preview closes 2026-12-15, preprod 2026-12-30 and mainnet 2027-01-31. Use <doc:Using-Blockfrost-Compatible> for Demeter, Iagon Insight or Nexus, or pass `basePath` for a self-hosted Dolos or Yaci Store.
+> Important: Blockfrost.io is shutting down: preview closes 2026-12-15, preprod 2026-12-30 and mainnet 2027-01-31. Use <doc:Using-Blockfrost-Compatible> for Demeter, <doc:Using-IagonInsight>, <doc:Using-Nexus>, or pass `basePath` for a self-hosted Dolos or Yaci Store.
 
 ## Overview
 
