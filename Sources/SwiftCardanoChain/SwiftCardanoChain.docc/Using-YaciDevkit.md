@@ -27,7 +27,7 @@ which is the context's default too.
 Add the package to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/Kingpin-Apps/swift-cardano-chain.git", from: "0.16.1")
+.package(url: "https://github.com/Kingpin-Apps/swift-cardano-chain.git", from: "0.18.0")
 ```
 
 ## Creating a Context

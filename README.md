@@ -17,7 +17,7 @@ https://github.com/Kingpin-Apps/swift-cardano-chain.git
 Or add it to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/Kingpin-Apps/swift-cardano-chain.git", from: "0.16.1")
+.package(url: "https://github.com/Kingpin-Apps/swift-cardano-chain.git", from: "0.18.0")
 ```
 
 Then import it in your source files:
@@ -42,7 +42,7 @@ Package traits need `swift-tools-version: 6.1` or later in your manifest:
 // swift-tools-version: 6.1
 .package(
     url: "https://github.com/Kingpin-Apps/swift-cardano-chain.git",
-    from: "0.16.1",
+    from: "0.18.0",
     traits: ["CLIBackends"]   // or ["NodeSocket"]
 )
 ```

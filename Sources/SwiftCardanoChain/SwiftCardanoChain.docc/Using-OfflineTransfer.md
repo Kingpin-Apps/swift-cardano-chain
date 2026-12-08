@@ -29,7 +29,7 @@ it cannot answer at all is ``ChainContext/transactionCBOR(hash:)``, which throws
 Add the package to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/Kingpin-Apps/swift-cardano-chain.git", from: "0.16.1")
+.package(url: "https://github.com/Kingpin-Apps/swift-cardano-chain.git", from: "0.18.0")
 ```
 
 ## Step 1 — Prepare the Transfer File (Online Machine)

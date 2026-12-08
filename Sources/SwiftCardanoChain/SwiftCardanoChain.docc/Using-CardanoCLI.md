@@ -33,7 +33,7 @@ Add the package to your `Package.swift` with the `CLIBackends` trait. Package tr
 // swift-tools-version: 6.1
 .package(
     url: "https://github.com/Kingpin-Apps/swift-cardano-chain.git",
-    from: "0.16.1",
+    from: "0.18.0",
     traits: ["CLIBackends"]
 )
 ```

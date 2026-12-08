@@ -37,7 +37,7 @@ Add the package to your `Package.swift` with the `NodeSocket` trait. Package tra
 // swift-tools-version: 6.1
 .package(
     url: "https://github.com/Kingpin-Apps/swift-cardano-chain.git",
-    from: "0.16.1",
+    from: "0.18.0",
     traits: ["NodeSocket"]
 )
 ```
