@@ -8,7 +8,7 @@ Query Cardano through Iagon Insight's own API.
 generated [SwiftIagonInsightAPI](https://github.com/Kingpin-Apps/swift-iagon-insight-api)
 client. It needs no node of your own.
 
-Iagon Insight serves mainnet and preprod only. One key works on both networks.
+Iagon Insight serves mainnet, preprod and preview. One key works on all three.
 
 Iagon also serves a Blockfrost-compatible API. This context does not use it: it reads Iagon's
 own API, which gives UTxOs with their datums and reference scripts, and the treasury balance.
@@ -19,6 +19,7 @@ own API, which gives UTxOs with their datums and reference scripts, and the trea
 |---|---|---|
 | `.mainnet` | `https://mainnet.insight.iagon.com` | `IAGON_API_KEY` |
 | `.preprod` | `https://preprod.insight.iagon.com` | `IAGON_API_KEY` (the same key) |
+| `.preview` | `https://preview.insight.iagon.com` | `IAGON_API_KEY` (the same key) |
 
 ```swift
 import SwiftCardanoChain
@@ -33,7 +34,7 @@ let context = try await IagonInsightChainContext(apiKey: "iagi_...", network: .p
 let context = try await IagonInsightChainContext(network: .preprod, environmentVariable: "MY_IAGON_KEY")
 ```
 
-A `.preview` context, or any network other than mainnet and preprod, throws
+Any other network, such as guildnet or sanchonet, throws
 ``CardanoChainError/unsupportedNetwork(_:)``. A missing key throws
 ``CardanoChainError/invalidArgument(_:)``. Both are thrown before any request is made.
 
@@ -96,7 +97,9 @@ For those, use ``NexusChainContext`` or a node-backed context. See <doc:Choosing
 
 - Submit: no transaction was submitted (no mainnet submits; preprod needs funded keys).
 - Evaluate: it needs a real script transaction.
-- Preprod: the live tests read mainnet only.
+- Preprod: the live tests read mainnet and preview only.
+- Preview beyond the basics: the live tests read only the tip, the protocol parameters and one
+  address's UTxOs there.
 
 ## Live Tests
 

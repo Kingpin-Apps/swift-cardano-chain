@@ -11,8 +11,7 @@ import SwiftIagonInsightAPI
 /// let context = try await IagonInsightChainContext(apiKey: "iagi_...", network: .mainnet)
 /// ```
 ///
-/// Iagon Insight serves mainnet and preprod only; there is no preview. One key works
-/// on both networks.
+/// Iagon Insight serves mainnet, preprod and preview. One key works on all three.
 ///
 /// Every query goes through Iagon's native Insight API with the `SwiftIagonInsightAPI`
 /// client. Iagon's Insight API has no committee or per-proposal vote routes, no
@@ -48,9 +47,10 @@ public actor IagonInsightChainContext: ChainContext {
         switch network {
         case .mainnet: return .mainnet
         case .preprod: return .preprod
+        case .preview: return .preview
         default:
             throw CardanoChainError.unsupportedNetwork(
-                "Iagon Insight serves mainnet and preprod only, not \(network).")
+                "Iagon Insight serves mainnet, preprod and preview only, not \(network).")
         }
     }
 
@@ -58,7 +58,7 @@ public actor IagonInsightChainContext: ChainContext {
     ///
     /// - Parameters:
     ///   - apiKey: The Iagon Insight key (`iagi_…`). If `nil`, it is read from `environmentVariable`.
-    ///   - network: `.mainnet` or `.preprod`.
+    ///   - network: `.mainnet`, `.preprod` or `.preview`.
     ///   - environmentVariable: Defaults to `IAGON_API_KEY`.
     ///   - client: A pre-built generated `Client`, for tests.
     public init(

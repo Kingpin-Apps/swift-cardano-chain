@@ -12,7 +12,7 @@ import Testing
 ///   op run --env-file ~/.secrets.env -- swift test --filter ProviderLiveTests
 /// ```
 ///
-/// Iagon needs `IAGON_API_KEY`. Nexus needs `NEXUS_API_KEY` (mainnet) and
+/// Iagon needs `IAGON_API_KEY`, which serves mainnet and preview alike. Nexus needs `NEXUS_API_KEY` (mainnet) and
 /// `NEXUS_API_KEY_PREPROD`; each network's tests run only when its key is set.
 enum ProviderLive {
     static let environment = ProcessInfo.processInfo.environment
@@ -33,6 +33,9 @@ enum ProviderLive {
     static let preprodAddress =
         "addr_test1qzx0k0vpvj49rp6w9chlc54zvf08p692t5lqaddwcsneq8tf3acsk2zc7j053l8ge0snlah0zhhppkv940cx6zlucm0qt9wpy9"
     static let preprodTx = "c079a664e1a82176391a1a6480bfc0c6c2ef0617c0af00f3938335e57f4932e1"
+    /// A preview wallet that holds test ada.
+    static let previewAddress =
+        "addr_test1qr8frtqv805mpvnpq0pqunpk4jqgapp5rp9slj899n7tkwvvf509ychrk8j0tjsazxgpmq8ytaz63nyt7qjlp3mrcn3sk7a5tm"
     /// A preprod DRep with voting power.
     static let preprodDRep = "drep1ygzlzlzj8r9c3zutlgh9ugqx958cwr6q704xtt9j5uf4lzsz9rwhm"
     /// Mainnet governance actions that have concluded, so their answers no longer change.
@@ -55,12 +58,12 @@ enum ProviderLive {
 struct ProviderLiveTests {
     /// The checks every context must pass: genesis, tip, epoch, parameters, UTxOs.
     private func readChain(
-        _ context: some ChainContext, magic: Int, address: String
+        _ context: some ChainContext, magic: Int, address: String, securityParam: UInt64 = 2160
     ) async throws -> ProtocolParameters {
         let genesis = try await context.genesisParameters()
         #expect(genesis.networkMagic.map(Int.init) == magic)
         #expect((genesis.epochLength ?? 0) > 0)
-        #expect(genesis.securityParam == 2160 as UInt64?)
+        #expect(genesis.securityParam == securityParam)
 
         let epoch = try await context.epoch()
         let tip = try await context.chainTip()
@@ -95,6 +98,18 @@ struct ProviderLiveTests {
         }
         #expect(try await context.treasury() > 0)
         _ = try await context.openGovActions()
+    }
+
+    @Test("Iagon Insight preview", .enabled(if: ProviderLive.iagon))
+    func iagonPreview() async throws {
+        let context = try await IagonInsightChainContext(network: .preview)
+        #expect(context.networkId == .testnet)
+        // Preview settles faster than mainnet and preprod: k is 432, not 2160.
+        _ = try await readChain(context, magic: 2, address: ProviderLive.previewAddress, securityParam: 432)
+
+        let address = try Address(from: .string(ProviderLive.previewAddress))
+        let utxos = try await context.utxos(address: address)
+        #expect(!utxos.isEmpty, "the preview wallet should hold test ada")
     }
 
     @Test("Nexus mainnet", .enabled(if: ProviderLive.nexusMainnet))

@@ -57,7 +57,7 @@ Pick the one that matches your environment — the rest of your code stays the s
 | `BlockFrostChainContext` | Cloud API — no local node required |
 | `KoiosChainContext` | Decentralised community API — no local node required |
 | `DemeterChainContext` | Demeter's Blockfrost-compatible API (TxPipe, Dolos) — the replacement Blockfrost recommends |
-| `IagonInsightChainContext` | Iagon Insight's own API — mainnet and preprod only |
+| `IagonInsightChainContext` | Iagon Insight's own API — mainnet, preprod and preview |
 | `NexusChainContext` | The Nexus API by Gero — mainnet, preprod and preview, one network per key |
 | `OgmiosChainContext` | A node through the Ogmios WebSocket/HTTP bridge |
 | `KupoChainContext` | Kupo chain index, alone or wrapping another context |
@@ -123,7 +123,7 @@ let iagon = try await IagonInsightChainContext(network: .mainnet)               
 let iagon = try await IagonInsightChainContext(apiKey: "iagi_...", network: .preprod)
 ```
 
-- **Networks:** mainnet and preprod. One key serves both. Preview throws `unsupportedNetwork`.
+- **Networks:** mainnet, preprod and preview. One key serves all three.
 - **Serves:** chain state, protocol parameters, the treasury, UTxOs with inline datums and
   reference scripts (each script checked against its hash), `utxo(input:)` with spent status,
   transaction CBOR, submit and evaluate, stake addresses, pools, DReps, open governance actions
@@ -734,14 +734,14 @@ do {
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | mainnet      | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
 | preprod      | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
-| preview      | ✓ | ✓ | ✓ |   | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
+| preview      | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
 | guildnet     |   |   | ✓ |   |   | ✓ | ✓ | ✓ | ✓ | ✓¹ |   | ✓ |
 | sanchonet    |   |   | ✓ |   |   | ✓ | ✓ | ✓ | ✓ | ✓¹ |   | ✓ |
 | local devnet |   |   |   |   |   | ✓ | ✓ | ✓ | ✓ | ✓¹ | ✓ | ✓ |
 
 - BlockFrost, Demeter, Koios, Iagon Insight and Nexus throw `CardanoChainError.unsupportedNetwork`
   from their initialisers for any other network. Demeter and Nexus keys each serve one network;
-  one Iagon Insight key serves both of its networks.
+  one Iagon Insight key serves all three of its networks.
 - Ogmios, Kupo, UTxO RPC and CardanoCLI work with whatever network the server or node behind
   them follows; CardanoCLI passes `--testnet-magic` for every network except mainnet.
 - ¹ NodeSocket needs `init(networkConfig:network:)` with `connection.networkMagic` set for

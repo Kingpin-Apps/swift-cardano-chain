@@ -13,7 +13,7 @@ the other four.
 | ``BlockFrostChainContext`` | Blockfrost (closing) | mainnet, preprod, preview | One per network, passed as `projectId` or read from the variable you name |
 | ``DemeterChainContext`` | Blockfrost-compatible, served by Dolos | mainnet, preprod, preview | One per network, `DEMETER_API_KEY` |
 | ``KoiosChainContext`` | Koios | mainnet, preprod, preview, guildnet, sanchonet | Optional; without one, requests are rate-limited |
-| ``IagonInsightChainContext`` | Iagon Insight's own `/v1` API | mainnet, preprod | One key for both, `IAGON_API_KEY` |
+| ``IagonInsightChainContext`` | Iagon Insight's own `/v1` API | mainnet, preprod, preview | One key for all three, `IAGON_API_KEY` |
 | ``NexusChainContext`` | Nexus's own API | mainnet, preprod, preview | One per network: `NEXUS_API_KEY`, `NEXUS_API_KEY_PREPROD`, `NEXUS_API_KEY_PREVIEW` |
 
 All five answer the core of ``ChainContext``: genesis and protocol parameters, epoch, era,
@@ -55,7 +55,7 @@ A blank cell throws ``CardanoChainError/notImplemented(_:)``.
   need a key for each network. It has no treasury and no KES period information.
 - **For treasury and KES information as well as governance**, use ``KoiosChainContext`` or
   ``DemeterChainContext``. Neither gives the stake distributions.
-- **For mainnet or preprod UTxOs with their datums and reference scripts already resolved**, and
+- **For UTxOs with their datums and reference scripts already resolved**, and
   the treasury, ``IagonInsightChainContext`` reads Iagon's own API. It cannot answer per-action
   votes, the committee or the distributions.
 - **For other networks**, use ``KoiosChainContext`` for guildnet and sanchonet. Use a

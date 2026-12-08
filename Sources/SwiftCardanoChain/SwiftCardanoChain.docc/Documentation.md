@@ -11,7 +11,7 @@ SwiftCardanoChain provides a single ``ChainContext`` protocol and twelve concret
 | ``BlockFrostChainContext`` | Cloud API — no local node required |
 | ``KoiosChainContext`` | Decentralised community API — no local node required |
 | ``DemeterChainContext`` | Demeter's Blockfrost-compatible API (TxPipe, Dolos) — the replacement Blockfrost recommends |
-| ``IagonInsightChainContext`` | Iagon Insight's own API — mainnet and preprod only |
+| ``IagonInsightChainContext`` | Iagon Insight's own API — mainnet, preprod and preview |
 | ``NexusChainContext`` | The Nexus API by Gero — mainnet, preprod and preview, one network per key |
 | ``OgmiosChainContext`` | A node through the Ogmios WebSocket/HTTP bridge |
 | ``KupoChainContext`` | Kupo chain index, alone or wrapping another context |
@@ -68,7 +68,7 @@ let context = try await BlockFrostChainContext(
 // …or Nexus, with a key per network in NEXUS_API_KEY, NEXUS_API_KEY_PREPROD or NEXUS_API_KEY_PREVIEW
 let context = try await NexusChainContext(network: .preview)
 
-// …or Iagon Insight (mainnet and preprod), with IAGON_API_KEY
+// …or Iagon Insight (mainnet, preprod or preview), with IAGON_API_KEY
 let context = try await IagonInsightChainContext(network: .mainnet)
 
 // …or a node behind Ogmios
@@ -390,14 +390,14 @@ unwrapped, so keep the final `catch`.
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | mainnet      | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
 | preprod      | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
-| preview      | ✓ | ✓ | ✓ |   | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
+| preview      | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
 | guildnet     |   |   | ✓ |   |   | ✓ | ✓ | ✓ | ✓ | ✓¹ |   | ✓ |
 | sanchonet    |   |   | ✓ |   |   | ✓ | ✓ | ✓ | ✓ | ✓¹ |   | ✓ |
 | local devnet |   |   |   |   |   | ✓ | ✓ | ✓ | ✓ | ✓¹ | ✓ | ✓ |
 
 - BlockFrost, Demeter, Koios, Iagon Insight and Nexus throw
   ``CardanoChainError/unsupportedNetwork(_:)`` from their initialisers for any other network.
-- Demeter and Nexus keys each serve one network. One Iagon Insight key serves both of its
+- Demeter and Nexus keys each serve one network. One Iagon Insight key serves all three of its
   networks.
 - Ogmios, Kupo, UTxO RPC and `cardano-cli` work with whatever network the server or node
   behind them follows; the `network` you pass sets ``ChainContext/networkId`` (and, for

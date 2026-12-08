@@ -105,12 +105,15 @@ struct IagonInsightTests {
         return (context, transport.log)
     }
 
-    @Test("Base URLs, and no preview")
+    @Test("Base URLs, and no other networks")
     func urls() async throws {
         #expect(try IagonInsightChainContext.baseURL(for: .mainnet) == "https://mainnet.insight.iagon.com")
         #expect(try IagonInsightChainContext.baseURL(for: .preprod) == "https://preprod.insight.iagon.com")
+        #expect(try IagonInsightChainContext.baseURL(for: .preview) == "https://preview.insight.iagon.com")
+        let preview = try await IagonInsightChainContext(apiKey: "iagi_fake", network: .preview)
+        #expect(preview.networkId == .testnet)
         await #expect(throws: CardanoChainError.self) {
-            _ = try await IagonInsightChainContext(apiKey: "iagi_fake", network: .preview)
+            _ = try await IagonInsightChainContext(apiKey: "iagi_fake", network: .sanchonet)
         }
     }
 
