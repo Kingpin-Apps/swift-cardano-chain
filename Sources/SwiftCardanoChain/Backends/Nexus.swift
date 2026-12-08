@@ -18,12 +18,8 @@ import SwiftNexusAPI
 /// `NEXUS_API_KEY_PREVIEW`.
 ///
 /// Every query goes through Nexus's own API with the `SwiftNexusAPI` client.
-/// Nexus has no treasury route, no proposal procedure, no committee hot-key
-/// lookup, no ledger stake distributions and no KES period state, so
-/// ``treasury()``, ``govActionInfo(govActionID:)``, ``govActionVotes(govActionID:)``,
-/// ``govActionsAll()``, ``committeeMemberInfo(cold:)``, ``committeeMemberInfo(hot:)``,
-/// ``committeeState()``, ``drepStakeDistribution()``, ``spoStakeDistribution()``
-/// and ``kesPeriodInfo(pool:opCert:)`` throw ``CardanoChainError/notImplemented(_:)``.
+/// Nexus has no treasury route and no KES period state, so ``treasury()`` and
+/// ``kesPeriodInfo(pool:opCert:)`` throw ``CardanoChainError/notImplemented(_:)``.
 public actor NexusChainContext: ChainContext {
     nonisolated public var name: String { "Nexus" }
     nonisolated public var type: ContextType { .online }
@@ -581,6 +577,315 @@ public actor NexusChainContext: ChainContext {
                 anchor: try LedgerValues.optionalAnchor(url: p.anchorUrl, hash: p.anchorHash, "\(what) anchor"),
                 expiresAfter: expiresAfter
             )
+        }
+    }
+
+    /// A governance action id as Nexus's path takes it: `{txHash}#{index}`.
+    private static func pathID(_ id: GovActionID) -> String {
+        "\(id.transactionID.payload.toHex)#\(id.govActionIndex)"
+    }
+
+    /// The status Nexus reports, which comes without the epoch it was reached.
+    /// `LIVE` is an open action.
+    static func reportedStatus(_ status: String?) throws -> GovActionStatus? {
+        switch (status ?? "LIVE").uppercased() {
+        case "LIVE", "ACTIVE": nil
+        case "RATIFIED": .ratified
+        case "ENACTED": .enacted
+        case "DROPPED": .dropped
+        case "EXPIRED": .expired
+        default: throw CardanoChainError.valueError("Unknown Nexus governance action status \(status ?? "")")
+        }
+    }
+
+    /// The proposal procedure of an action, from the bytes of its transaction.
+    private func proposalProcedure(_ id: GovActionID, cache: inout [TransactionId: Data]) async throws -> ProposalProcedure {
+        let cbor: Data
+        if let cached = cache[id.transactionID] {
+            cbor = cached
+        } else {
+            cbor = try await transactionCBOR(hash: id.transactionID)
+            cache[id.transactionID] = cbor
+        }
+        return try LedgerValues.proposal(id, inTransaction: cbor, "Nexus governance action \(Self.pathID(id))")
+    }
+
+    private func proposal(_ id: GovActionID) async throws -> Components.Schemas.GovProposalDetailDto {
+        let response = try await api.client.getProposal(
+            path: .init(govActionId: Self.pathID(id)), query: .init(network: net()))
+        if case .undocumented(statusCode: 404, _) = response {
+            throw CardanoChainError.valueError("Governance action \(Self.pathID(id)) not found")
+        }
+        guard case .ok(let ok) = response else { throw fail("governance action \(Self.pathID(id))", response) }
+        return try ok.body.json
+    }
+
+    /// The votes on an action, one per voter. Nexus lists each voter's
+    /// latest vote, newest first; they are put in the order they were cast.
+    private func votes(_ id: GovActionID) async throws
+        -> (committee: [CommitteeVote], dRep: [DRepVote], stakePool: [StakePoolVote])
+    {
+        let what = "Nexus votes on \(Self.pathID(id))"
+        let rows = try await allPages("votes on \(Self.pathID(id))") { page, pageSize in
+            let response = try await api.client.getProposalVotes(
+                path: .init(govActionId: Self.pathID(id)),
+                query: .init(network: net(), page: page, pageSize: pageSize))
+            guard case .ok(let ok) = response else { throw fail("votes on \(Self.pathID(id))", response) }
+            return try ok.body.json.items ?? []
+        }
+
+        var committee: [CommitteeVote] = []
+        var dRep: [DRepVote] = []
+        var stakePool: [StakePoolVote] = []
+        var committeeIndex: [CommitteeHotCredential: Int] = [:]
+        var dRepIndex: [DRepCredential: Int] = [:]
+        var stakePoolIndex: [PoolOperator: Int] = [:]
+
+        /// Each voter keeps the place of their first vote and the value of their last.
+        func cast<Voter: Hashable, Cast>(_ voter: Voter, _ cast: Cast, into votes: inout [Cast], index: inout [Voter: Int]) {
+            if let position = index[voter] {
+                votes[position] = cast
+            } else {
+                index[voter] = votes.count
+                votes.append(cast)
+            }
+        }
+
+        let ordered = rows.enumerated()
+            .sorted { ($0.element.votedAt ?? 0, -$0.offset) < ($1.element.votedAt ?? 0, -$1.offset) }
+            .map(\.element)
+        for row in ordered {
+            let vote: Vote
+            switch (row.vote ?? "").lowercased() {
+            case "yes": vote = .yes
+            case "no": vote = .no
+            case "abstain": vote = .abstain
+            default: throw CardanoChainError.valueError("\(what): unknown vote \(row.vote ?? "nil")")
+            }
+            let hash = try LedgerValues.required(row.voterHash, "\(what) voterHash")
+            let isScript = row.hasScript ?? false
+
+            switch (row.voterRole ?? "").lowercased() {
+            case "constitutionalcommittee":
+                let credential = CommitteeHotCredential(credential: isScript
+                    ? .scriptHash(try LedgerValues.hash(hex: hash, as: ScriptHash.self, "\(what) voterHash"))
+                    : .verificationKeyHash(try LedgerValues.hash(hex: hash, as: VerificationKeyHash.self, "\(what) voterHash")))
+                cast(credential, .init(credential: credential, vote: vote), into: &committee, index: &committeeIndex)
+            case "drep":
+                let credential = DRepCredential(credential: isScript
+                    ? .scriptHash(try LedgerValues.hash(hex: hash, as: ScriptHash.self, "\(what) voterHash"))
+                    : .verificationKeyHash(try LedgerValues.hash(hex: hash, as: VerificationKeyHash.self, "\(what) voterHash")))
+                cast(credential, .init(credential: credential, vote: vote), into: &dRep, index: &dRepIndex)
+            case "spo":
+                let pool = try PoolOperator(from: LedgerValues.required(row.voterId, "\(what) voterId"))
+                cast(pool, .init(poolOperator: pool, vote: vote), into: &stakePool, index: &stakePoolIndex)
+            default:
+                throw CardanoChainError.valueError("\(what): unknown voter role \(row.voterRole ?? "nil")")
+            }
+        }
+        return (committee, dRep, stakePool)
+    }
+
+    private func votes(
+        _ id: GovActionID, status: String?, submittedEpoch: Int32?, expiresEpoch: Int32?,
+        cache: inout [TransactionId: Data]
+    ) async throws -> GovActionVotes {
+        let what = "Nexus governance action \(Self.pathID(id))"
+        let procedure = try await proposalProcedure(id, cache: &cache)
+        let votes = try await votes(id)
+        return GovActionVotes(
+            govActionId: id,
+            govAction: procedure.govAction,
+            committeeVotes: votes.committee,
+            dRepVotes: votes.dRep,
+            stakePoolVotes: votes.stakePool,
+            deposit: procedure.deposit,
+            depositReturnAddr: procedure.rewardAccount,
+            anchor: procedure.anchor,
+            proposedIn: try submittedEpoch.map { try $0.checked("\(what) submittedEpoch") },
+            expiresAfter: try expiresEpoch.map { try $0.checked("\(what) expiresEpoch") },
+            reportedStatus: try Self.reportedStatus(status)
+        )
+    }
+
+    /// The action, from its transaction, with Nexus's status and epochs.
+    /// Nexus gives no ratified, enacted, dropped or expired epoch, only the
+    /// status reached, so ``GovActionInfo/reportedStatus`` carries it.
+    public func govActionInfo(govActionID: GovActionID) async throws -> GovActionInfo {
+        let what = "Nexus governance action \(Self.pathID(govActionID))"
+        let detail = try await proposal(govActionID)
+        var cache: [TransactionId: Data] = [:]
+        let procedure = try await proposalProcedure(govActionID, cache: &cache)
+        return GovActionInfo(
+            govActionId: govActionID,
+            govAction: procedure.govAction,
+            proposedIn: try detail.submittedEpoch.map { try $0.checked("\(what) submittedEpoch") },
+            expiresAfter: try detail.expiresEpoch.map { try $0.checked("\(what) expiresEpoch") },
+            reportedStatus: try Self.reportedStatus(detail.status)
+        )
+    }
+
+    public func govActionVotes(govActionID: GovActionID) async throws -> GovActionVotes {
+        let detail = try await proposal(govActionID)
+        var cache: [TransactionId: Data] = [:]
+        return try await votes(
+            govActionID, status: detail.status, submittedEpoch: detail.submittedEpoch,
+            expiresEpoch: detail.expiresEpoch, cache: &cache)
+    }
+
+    /// Every governance action ever proposed, oldest first, with its votes.
+    /// That is the list, then each action's transaction and votes: two
+    /// requests or more per action.
+    public func govActionsAll() async throws -> [GovActionVotes] {
+        let rows = try await allPages("governance proposals") { page, pageSize in
+            let response = try await api.client.getProposals(
+                query: .init(network: net(), page: page, pageSize: pageSize))
+            guard case .ok(let ok) = response else { throw fail("governance proposals", response) }
+            return try ok.body.json.items ?? []
+        }
+        var cache: [TransactionId: Data] = [:]
+        var results: [(slot: Int64, index: Int32, votes: GovActionVotes)] = []
+        for row in rows {
+            let what = "Nexus proposal \(row.govActionId ?? row.txHash ?? "?")"
+            let id = GovActionID(
+                transactionID: try LedgerValues.hash(
+                    hex: LedgerValues.required(row.txHash, "\(what) txHash"), as: TransactionId.self, "\(what) txHash"),
+                govActionIndex: try LedgerValues.required(row.index, "\(what) index").checked("\(what) index"))
+            let votes = try await votes(
+                id, status: row.status, submittedEpoch: row.submittedEpoch, expiresEpoch: row.expiresEpoch,
+                cache: &cache)
+            results.append((row.slot ?? 0, row.index ?? 0, votes))
+        }
+        return results.sorted { ($0.slot, $0.index) < ($1.slot, $1.index) }.map(\.votes)
+    }
+
+    // MARK: - Constitutional committee
+
+    private func committee() async throws -> Components.Schemas.CommitteeDto {
+        let response = try await api.client.getCommittee(query: .init(network: net()))
+        guard case .ok(let ok) = response else { throw fail("committee", response) }
+        return try ok.body.json
+    }
+
+    private static func coldCredential(
+        _ member: Components.Schemas.CommitteeMemberDto, _ what: String
+    ) throws -> CommitteeColdCredential {
+        let hash = try LedgerValues.required(member.hash, "\(what) hash")
+        switch (member.credType ?? "").uppercased() {
+        case "SCRIPTHASH":
+            return CommitteeColdCredential(credential: .scriptHash(
+                try LedgerValues.hash(hex: hash, as: ScriptHash.self, "\(what) hash")))
+        case "ADDR_KEYHASH", "KEYHASH":
+            return CommitteeColdCredential(credential: .verificationKeyHash(
+                try LedgerValues.hash(hex: hash, as: VerificationKeyHash.self, "\(what) hash")))
+        default:
+            throw CardanoChainError.valueError("\(what): unknown credential type \(member.credType ?? "nil")")
+        }
+    }
+
+    /// A member is active until the end of its term's last epoch.
+    private static func memberStatus(expiration: EpochNumber?, epoch: Int) -> CommitteeMemberStatus {
+        guard let expiration else { return .active }
+        return expiration >= UInt64(max(epoch, 0)) ? .active : .expired
+    }
+
+    /// The current committee and its quorum.
+    ///
+    /// Nexus lists each member's hot key hashes without saying whether they
+    /// are keys or scripts, so ``CommitteeStateInfo/Member/hotCredential`` is
+    /// `nil`. A member's status comes from its term: Nexus does not report
+    /// resignations.
+    public func committeeState() async throws -> CommitteeStateInfo {
+        let committee = try await committee()
+        let epoch = try await epoch()
+        let members = try (committee.members ?? []).map { member in
+            let what = "Nexus committee member \(member.hash ?? "?")"
+            let expiration: EpochNumber? = try member.expiredEpoch.map { try $0.checked("\(what) expiredEpoch") }
+            return CommitteeStateInfo.Member(
+                coldCredential: try Self.coldCredential(member, what),
+                hotCredential: nil,
+                expiration: expiration,
+                status: Self.memberStatus(expiration: expiration, epoch: epoch))
+        }
+        let threshold: UnitInterval?
+        switch (committee.thresholdNumerator, committee.thresholdDenominator) {
+        case let (numerator?, denominator?):
+            threshold = try LedgerValues.unitInterval(text: "\(numerator)/\(denominator)", "Nexus committee threshold")
+        case (nil, nil):
+            threshold = nil
+        default:
+            throw CardanoChainError.valueError("Nexus committee threshold has only half a fraction")
+        }
+        return CommitteeStateInfo(members: members, threshold: threshold)
+    }
+
+    public func committeeMemberInfo(cold: CommitteeColdCredential) async throws -> CommitteeMemberInfo {
+        let committee = try await committee()
+        let epoch = try await epoch()
+        for member in committee.members ?? [] {
+            let what = "Nexus committee member \(member.hash ?? "?")"
+            guard try Self.coldCredential(member, what) == cold else { continue }
+            let expiration: EpochNumber? = try member.expiredEpoch.map { try $0.checked("\(what) expiredEpoch") }
+            return CommitteeMemberInfo(
+                coldCredential: cold, hotCredential: nil, expiration: expiration,
+                status: Self.memberStatus(expiration: expiration, epoch: epoch))
+        }
+        throw CardanoChainError.valueError("Committee member not found for cold credential: \(cold)")
+    }
+
+    /// The member whose current hot key is `hot`: the last of the hashes
+    /// Nexus lists for it. A hot key the member has since replaced is not found.
+    public func committeeMemberInfo(hot: CommitteeHotCredential) async throws -> CommitteeMemberInfo {
+        let committee = try await committee()
+        let epoch = try await epoch()
+        let hex = hot.credential.payload.toHex.lowercased()
+        for member in committee.members ?? [] where member.hotHashes?.last?.lowercased() == hex {
+            let what = "Nexus committee member \(member.hash ?? "?")"
+            let expiration: EpochNumber? = try member.expiredEpoch.map { try $0.checked("\(what) expiredEpoch") }
+            return CommitteeMemberInfo(
+                coldCredential: try Self.coldCredential(member, what), hotCredential: hot, expiration: expiration,
+                status: Self.memberStatus(expiration: expiration, epoch: epoch))
+        }
+        throw CardanoChainError.valueError("Committee member not found for hot credential: \(hot)")
+    }
+
+    // MARK: - Stake distributions
+
+    /// Every registered DRep's voting power, from Nexus's DRep list.
+    ///
+    /// Retired DReps are left out. So are the always-abstain and
+    /// always-no-confidence options: Nexus's DRep list does not have them, and
+    /// the only route that reports their power (an action's voting summary)
+    /// fails with 504 on preprod.
+    public func drepStakeDistribution() async throws -> [SwiftCardanoNetwork.DRepStakeEntry] {
+        let rows = try await allPages("DReps") { page, pageSize in
+            let response = try await api.client.searchGovernanceDReps(
+                query: .init(network: net(), page: page, pageSize: pageSize))
+            guard case .ok(let ok) = response else { throw fail("DReps", response) }
+            return try ok.body.json.items ?? []
+        }
+        return try rows.compactMap { row -> SwiftCardanoNetwork.DRepStakeEntry? in
+            guard (row.status ?? "").uppercased() != "RETIRED" else { return nil }
+            let what = "Nexus DRep \(row.drepId ?? "?")"
+            return .init(
+                drep: try DRep(from: LedgerValues.required(row.drepId, "\(what) drepId")),
+                stake: try LedgerValues.integer(LedgerValues.required(row.votingPower, "\(what) votingPower"), "\(what) votingPower"))
+        }
+    }
+
+    /// Every pool's active stake, from Nexus's pool list; pools with none are left out.
+    public func spoStakeDistribution() async throws -> [SwiftCardanoNetwork.SPOStakeEntry] {
+        let rows = try await allPages("stake pools") { page, pageSize in
+            let response = try await api.client.getPools(query: .init(network: net(), page: page, pageSize: pageSize))
+            guard case .ok(let ok) = response else { throw fail("stake pools", response) }
+            return try ok.body.json
+        }
+        return try rows.compactMap { row in
+            let what = "Nexus pool \(row.poolIdBech32 ?? "?")"
+            guard let stake = row.activeStake, stake > 0 else { return nil }
+            return .init(
+                poolOperator: try PoolOperator(from: LedgerValues.required(row.poolIdBech32, "\(what) poolIdBech32")),
+                stake: try LedgerValues.integer(stake, "\(what) activeStake"))
         }
     }
 

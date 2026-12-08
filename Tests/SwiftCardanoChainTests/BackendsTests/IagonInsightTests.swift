@@ -251,6 +251,36 @@ struct IagonInsightTests {
         #expect(actions.first?.anchor != nil)
     }
 
+    @Test("A governance action is read from its transaction, with the list's epochs")
+    func govActionInfo() async throws {
+        let url = Bundle.module.url(forResource: "nexus/transaction-cbor", withExtension: "json", subdirectory: "data")!
+        let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+        let txHash = object["txHash"] as! String
+        let cbor = object["cbor"] as! String
+        let (context, _) = try await context([
+            SwiftIagonInsightAPI.Operations.GetGovernanceProposals.id: .json("""
+                {"success":true,"data":[
+                  {"tx_hash":"\(txHash)","cert_index":0,"type":"InfoAction","deposit":"1000000000",
+                   "expiration_epoch":335,"expired_epoch":336}],
+                 "pagination":{"limit":100,"offset":0,"hasMore":false}}
+                """),
+            SwiftIagonInsightAPI.Operations.GetTxsTxHashCbor.id: .json(#"{"success":true,"data":{"cbor":"\#(cbor)"}}"#),
+        ])
+        let id = GovActionID(transactionID: try TransactionId(from: .string(txHash)), govActionIndex: 0)
+        let info = try await context.govActionInfo(govActionID: id)
+        guard case .infoAction = info.govAction else {
+            Issue.record("expected an info action, got \(String(describing: info.govAction))")
+            return
+        }
+        #expect(info.expiresAfter == 335)
+        #expect(info.expiredEpoch == 336)
+        #expect(info.status == .expired)
+        #expect(info.proposedIn == nil)
+
+        let other = GovActionID(transactionID: try TransactionId(from: .string(IagonFixture.txHash)), govActionIndex: 7)
+        await #expect(throws: CardanoChainError.self) { _ = try await context.govActionInfo(govActionID: other) }
+    }
+
     @Test("Routes Iagon does not serve throw notImplemented")
     func unsupported() async throws {
         let (context, _) = try await context()

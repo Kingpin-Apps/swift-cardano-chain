@@ -24,6 +24,8 @@ enum ProviderLive {
     static let iagon = on("IAGON_LIVE_TESTS", "IAGON_API_KEY")
     static let nexusMainnet = on("NEXUS_LIVE_TESTS", "NEXUS_API_KEY")
     static let nexusPreprod = on("NEXUS_LIVE_TESTS", "NEXUS_API_KEY_PREPROD")
+    /// Reading every governance action with its votes takes a few hundred requests.
+    static let slow = environment["PROVIDER_LIVE_SLOW"] == "1"
 
     /// A mainnet script address with few outputs.
     static let mainnetAddress = "addr1wxth3mxy0vsh8a5eyjn36e7a9x8vw02rcjeutmqc4yyll2qj38q0l"
@@ -33,6 +35,15 @@ enum ProviderLive {
     static let preprodTx = "c079a664e1a82176391a1a6480bfc0c6c2ef0617c0af00f3938335e57f4932e1"
     /// A preprod DRep with voting power.
     static let preprodDRep = "drep1ygzlzlzj8r9c3zutlgh9ugqx958cwr6q704xtt9j5uf4lzsz9rwhm"
+    /// Mainnet governance actions that have concluded, so their answers no longer change.
+    static let hardFork = "fdd468da5cc4ac8431dcd7e2b3211666c73bc229f85879469f67f1d9d51d344d" // enacted, epochs 637–644
+    static let updateCommittee = "729daaf2f9f89f842a61f6e3ebf7e57d16d6fa4116e29c13114780cb39090850" // enacted
+    static let treasuryWithdrawal = "72491608dc1a500d38613214069a2bd3b7e9a0e670d5abd7d6374e6bb54fc0e8" // expired
+
+    static func action(_ hash: String, _ index: UInt16 = 0) throws -> GovActionID {
+        GovActionID(transactionID: try TransactionId(from: .string(hash)), govActionIndex: index)
+    }
+
     /// A mainnet PlutusV2 script.
     static let mainnetScript = "ea07b733d932129c378af627436e7cbc2ef0bf96e0036bb51b3bde6b"
 }
@@ -139,5 +150,86 @@ struct ProviderLiveTests {
         #expect(iagon.utxoCostPerByte == nexus.utxoCostPerByte)
         #expect(iagon.maxTxExecutionUnits.memory == nexus.maxTxExecutionUnits.memory)
         #expect(iagon.dRepVotingThresholds.ppGovGroup == nexus.dRepVotingThresholds.ppGovGroup)
+    }
+
+    @Test("Nexus mainnet governance", .enabled(if: ProviderLive.nexusMainnet))
+    func nexusGovernance() async throws {
+        let context = try await NexusChainContext(network: .mainnet)
+
+        let hardFork = try await context.govActionInfo(govActionID: try ProviderLive.action(ProviderLive.hardFork))
+        guard case .hardForkInitiationAction = hardFork.govAction else {
+            Issue.record("expected a hard fork, got \(String(describing: hardFork.govAction))")
+            return
+        }
+        #expect(hardFork.status == .enacted)
+        #expect(hardFork.proposedIn == 637)
+        #expect(hardFork.expiresAfter == 644)
+
+        let committee = try await context.govActionVotes(govActionID: try ProviderLive.action(ProviderLive.updateCommittee))
+        guard case .updateCommittee = committee.govAction else {
+            Issue.record("expected a committee update, got \(committee.govAction)")
+            return
+        }
+        #expect(committee.status == .enacted)
+        #expect(committee.deposit == 100_000_000_000)
+        #expect(!committee.dRepVotes.isEmpty)
+        #expect(!committee.stakePoolVotes.isEmpty)
+
+        let withdrawal = try await context.govActionVotes(
+            govActionID: try ProviderLive.action(ProviderLive.treasuryWithdrawal))
+        #expect(withdrawal.status == .expired)
+        #expect(!withdrawal.committeeVotes.isEmpty)
+
+        let state = try await context.committeeState()
+        #expect(!state.members.isEmpty)
+        #expect(state.threshold != nil)
+        let first = try #require(state.members.first)
+        let byCold = try await context.committeeMemberInfo(cold: first.coldCredential)
+        #expect(byCold.expiration == first.expiration)
+
+        // A committee vote's hot key finds its member while it is still the
+        // member's current key; at least one of the action's voters should be.
+        var found = 0
+        for vote in withdrawal.committeeVotes {
+            if let member = try? await context.committeeMemberInfo(hot: vote.credential) {
+                #expect(member.hotCredential == vote.credential)
+                found += 1
+            }
+        }
+        #expect(found > 0)
+
+        let unknown = try ProviderLive.action(String(repeating: "0", count: 64))
+        await #expect(throws: CardanoChainError.self) { _ = try await context.govActionInfo(govActionID: unknown) }
+    }
+
+    @Test("Nexus preprod stake distributions", .enabled(if: ProviderLive.nexusPreprod))
+    func nexusDistributions() async throws {
+        let context = try await NexusChainContext(network: .preprod)
+        let dreps = try await context.drepStakeDistribution()
+        #expect(dreps.count > 100)
+        #expect(Set(dreps.map { try! $0.drep.id((.bech32, .cip129)) }).count == dreps.count)
+        let pools = try await context.spoStakeDistribution()
+        #expect(pools.count > 10)
+        #expect(pools.allSatisfy { $0.stake > 0 })
+    }
+
+    @Test(
+        "Iagon and Nexus agree on a governance action",
+        .enabled(if: ProviderLive.iagon && ProviderLive.nexusMainnet))
+    func agreeOnAction() async throws {
+        let id = try ProviderLive.action(ProviderLive.hardFork)
+        let iagon = try await IagonInsightChainContext(network: .mainnet).govActionInfo(govActionID: id)
+        let nexus = try await NexusChainContext(network: .mainnet).govActionInfo(govActionID: id)
+        #expect(iagon.govAction == nexus.govAction)
+        #expect(iagon.expiresAfter == nexus.expiresAfter)
+        #expect(iagon.status == .enacted)
+        #expect(iagon.enactedEpoch != nil)
+    }
+
+    @Test("Nexus preprod: every governance action", .enabled(if: ProviderLive.nexusPreprod && ProviderLive.slow))
+    func nexusAllActions() async throws {
+        let all = try await NexusChainContext(network: .preprod).govActionsAll()
+        #expect(all.count > 100)
+        #expect(Set(all.map { try! $0.govActionId.id() }).count == all.count)
     }
 }

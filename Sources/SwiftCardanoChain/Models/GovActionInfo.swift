@@ -21,6 +21,10 @@ public struct GovActionInfo: Codable, CustomStringConvertible, Equatable, Sendab
     public var enactedEpoch: UInt64?
     public var droppedEpoch: UInt64?
     public var expiredEpoch: UInt64?
+    /// The status a provider reports without the epoch the action reached it
+    /// (Nexus says an action is enacted but not when). ``status`` falls back
+    /// to it when no epoch is known. `nil` for an action still open.
+    public var reportedStatus: GovActionStatus? = nil
     
     public var status: GovActionStatus? {
         if enactedEpoch != nil {
@@ -32,7 +36,7 @@ public struct GovActionInfo: Codable, CustomStringConvertible, Equatable, Sendab
         } else if expiredEpoch != nil {
             return .expired
         } else {
-            return nil
+            return reportedStatus
         }
     }
     

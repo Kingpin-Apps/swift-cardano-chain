@@ -114,8 +114,8 @@ let nexus   = try await NexusChainContext(network: .preprod) // NEXUS_API_KEY, N
 | Provider | Networks | Throws `notImplemented` for |
 |---|---|---|
 | Demeter | mainnet, preprod, preview (one network per key) | mempool, IPFS, webhooks (not part of `ChainContext`) |
-| Iagon Insight | mainnet, preprod | proposal details and votes, all governance actions, committee, stake distributions, KES period info |
-| Nexus | mainnet, preprod, preview (one network per key) | treasury, proposal details and votes, all governance actions, committee, stake distributions, KES period info |
+| Iagon Insight | mainnet, preprod | proposal votes, all governance actions, committee, stake distributions, KES period info |
+| Nexus | mainnet, preprod, preview (one network per key) | treasury, KES period info |
 
 To point `BlockFrostChainContext` at any other Blockfrost-compatible server (a self-hosted
 Dolos or Yaci Store), pass `basePath`.
@@ -532,9 +532,10 @@ let notConcluded = all.filter { $0.status == nil }
 
 Contexts that read the node's ledger state (CardanoCLI, NodeSocket, Ogmios) answer
 `govActionsAll()` with the proposals in the current governance state in one query —
-equivalent to `cardano-cli query gov-state | jq .proposals`. BlockFrost and Koios return every
-proposal they have indexed, concluded ones included, and make further requests per proposal
-to fetch the votes.
+equivalent to `cardano-cli query gov-state | jq .proposals`. BlockFrost, Koios and Nexus return
+every proposal they have indexed, concluded ones included, and make further requests per
+proposal to fetch the votes. Nexus reports a concluded action's status but not the epoch it
+reached it, so its `GovActionVotes` carry it in `reportedStatus`, which `status` falls back to.
 
 ### Stake Distributions
 
@@ -548,9 +549,11 @@ let drepStake = try await context.drepStakeDistribution()
 let spoStake  = try await context.spoStakeDistribution()
 ```
 
-Only CardanoCLI and NodeSocket answer both. YaciDevkit answers the DRep distribution only;
-BlockFrost, Koios and Ogmios throw `notImplemented` for both; Kupo and UTxO RPC pass them to
-the wrapped context; OfflineTransfer serves the saved entries.
+CardanoCLI and NodeSocket answer both from the ledger. Nexus answers both from its DRep and
+pool lists, without the always-abstain and always-no-confidence entries. YaciDevkit answers
+the DRep distribution only; BlockFrost, Koios, Ogmios and Iagon Insight throw `notImplemented`
+for both; Kupo and UTxO RPC pass them to the wrapped context; OfflineTransfer serves the saved
+entries.
 
 ### Constitutional Committee State
 

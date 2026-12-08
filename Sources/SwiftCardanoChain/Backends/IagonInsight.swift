@@ -15,9 +15,9 @@ import SwiftIagonInsightAPI
 /// on both networks.
 ///
 /// Every query goes through Iagon's native Insight API with the `SwiftIagonInsightAPI`
-/// client. Iagon's Insight API has no committee, proposal-vote or stake-distribution
-/// routes, no proposal procedure, and no pool operational-certificate counter, so
-/// ``govActionInfo(govActionID:)``, ``govActionVotes(govActionID:)``,
+/// client. Iagon's Insight API has no committee or per-proposal vote routes, no
+/// stake distributions (only one pool's or DRep's stake at a time) and no pool
+/// operational-certificate counter, so ``govActionVotes(govActionID:)``,
 /// ``govActionsAll()``, ``committeeMemberInfo(cold:)``, ``committeeMemberInfo(hot:)``,
 /// ``committeeState()``, ``drepStakeDistribution()``, ``spoStakeDistribution()`` and
 /// ``kesPeriodInfo(pool:opCert:)`` throw ``CardanoChainError/notImplemented(_:)``.
@@ -629,6 +629,40 @@ public actor IagonInsightChainContext: ChainContext {
                 expiresAfter: expiresAfter
             )
         }
+    }
+
+    /// The action, from its transaction, with the epochs Iagon's proposal
+    /// list gives. Iagon has no route for one proposal, so the list is read
+    /// to find it. It gives no epoch the action was proposed in, so
+    /// ``GovActionInfo/proposedIn`` is `nil`.
+    public func govActionInfo(govActionID: GovActionID) async throws -> GovActionInfo {
+        let txHash = govActionID.transactionID.payload.toHex
+        let index = Int(govActionID.govActionIndex)
+        let rows = try await allPages("governance proposals") { limit, offset in
+            let response = try await api.client.getGovernanceProposals(
+                query: .init(limit: limit, offset: offset, order: .desc))
+            guard case .ok(let ok) = response else { throw fail("governance proposals", response) }
+            let body = try ok.body.json
+            return (body.data ?? [], body.pagination?.hasMore)
+        }
+        guard let row = rows.first(where: { $0.txHash?.lowercased() == txHash && $0.certIndex == index }) else {
+            throw CardanoChainError.valueError("Governance action \(txHash)#\(index) not found")
+        }
+        let what = "Iagon proposal \(txHash)#\(index)"
+        func epoch(_ value: Int?, _ field: String) throws -> UInt64? {
+            try value.map { try $0.checked("\(what) \(field)") }
+        }
+        let procedure = try LedgerValues.proposal(
+            govActionID, inTransaction: try await transactionCBOR(hash: govActionID.transactionID), what)
+        return GovActionInfo(
+            govActionId: govActionID,
+            govAction: procedure.govAction,
+            expiresAfter: try epoch(row.expirationEpoch, "expiration_epoch"),
+            ratifiedEpoch: try epoch(row.ratifiedEpoch, "ratified_epoch"),
+            enactedEpoch: try epoch(row.enactedEpoch, "enacted_epoch"),
+            droppedEpoch: try epoch(row.droppedEpoch, "dropped_epoch"),
+            expiredEpoch: try epoch(row.expiredEpoch, "expired_epoch")
+        )
     }
 
     static func govActionCode(_ type: String) throws -> GovActionCode {

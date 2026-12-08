@@ -76,6 +76,44 @@ private enum NexusFixture {
            "deposit":1000000000,"submittedEpoch":300,"expiresEpoch":307}],
          "page":1,"pageSize":100,"total":2}
         """)
+    /// The preprod info action the transaction fixture makes.
+    static func proposal(status: String = "LIVE") -> MockRoute {
+        .json("""
+            {"govActionId":"\(txHash)#0","txHash":"\(txHash)","index":0,"type":"INFO_ACTION","status":"\(status)",
+             "deposit":1000000000,"returnAddress":"\(stake)","submittedEpoch":328,"expiresEpoch":335,
+             "govAction":{"type":"INFO_ACTION"}}
+            """)
+    }
+    static let ccHot = "646d1b3ac94568a422b687db6c47acdf849f1674982ae4f9a494be43"
+    static let drepHash = "05f17c5238cb888b8bfa2e5e2006143f870f40f3ea65acb2a7135f8a"
+    /// Newest first, as Nexus lists them; the DRep's own earlier vote is not
+    /// in Nexus's list, but a repeat must still keep one vote per voter.
+    static let votes = MockRoute.json("""
+        {"items":[
+          {"voterRole":"DRep","voterHash":"\(drepHash)","drepId":"\(drep)","vote":"No","votedAt":300,"hasScript":false,"voterId":"\(drep)"},
+          {"voterRole":"SPO","voterHash":"7a9e75d2f8afea8ffe2dd55aae9f7bfd172420b67ce126183f5bebab","vote":"Abstain","votedAt":200,"hasScript":false,"voterId":"\(pool)"},
+          {"voterRole":"ConstitutionalCommittee","voterHash":"\(ccHot)","vote":"Yes","votedAt":150,"hasScript":true,
+           "committeeColdHash":"1980dbf1ad624b0cb5410359b5ab14d008561994a6c2b6c53fabec00"},
+          {"voterRole":"DRep","voterHash":"\(drepHash)","drepId":"\(drep)","vote":"Yes","votedAt":100,"hasScript":false,"voterId":"\(drep)"}],
+         "page":1,"pageSize":100,"total":4}
+        """)
+    static let committee = MockRoute.json("""
+        {"thresholdNumerator":2,"thresholdDenominator":3,"members":[
+          {"hash":"1980dbf1ad624b0cb5410359b5ab14d008561994a6c2b6c53fabec00","credType":"SCRIPTHASH",
+           "startEpoch":229,"expiredEpoch":372,"hotHashes":["\(ccHot)"]},
+          {"hash":"84aebcfd3e00d0f87af918fc4b5e00135f407e379893df7e7d392c6a","credType":"SCRIPTHASH","startEpoch":229,
+           "expiredEpoch":372,"hotHashes":["4a8227024748d7ff9d52cb0ed38b715b8c41833ddfd13c0ddca93d76",
+                                           "2ea7a78eb914d988b9d368ed88906f3bc9fc5421667dea6a366710ec"]},
+          {"hash":"0af99047bc90e0d9073467548a19a85089b766e73eb807748a2ad361","credType":"ADDR_KEYHASH",
+           "startEpoch":200,"expiredEpoch":320}]}
+        """)
+    static let dreps = MockRoute.json("""
+        {"items":[
+          {"drepId":"\(drep)","drepType":"ADDR_KEYHASH","status":"ACTIVE","votingPower":400697542339535},
+          {"drepId":"drep1yg3j4dkpz3j0eh4e9d5l3uy43sf5ndz2wv4c2fywgdcu4wsjmj5wp","drepType":"ADDR_KEYHASH","status":"INACTIVE","votingPower":60605456997549},
+          {"drepId":"drep1ygucyyfvzezxu5993n0ls25tfp5f5lvfxavmcl3s58jwsmgkgwmfz","drepType":"ADDR_KEYHASH","status":"RETIRED","votingPower":0}],
+         "page":1,"pageSize":100,"total":3}
+        """)
     static let evaluation = MockRoute.json("""
         [{"redeemerTag":"SPEND","index":0,"exUnits":{"mem":1700,"steps":476468}},
          {"redeemerTag":"MINT","index":1,"exUnits":{"mem":20,"steps":30}}]
@@ -97,6 +135,10 @@ private enum NexusFixture {
             SwiftNexusAPI.Operations.EvaluateTransaction.id: evaluation,
             SwiftNexusAPI.Operations.TransactionsCbor.id: .file("nexus/transaction-cbor"),
             SwiftNexusAPI.Operations.SubmitTransaction.id: .json("\"\(txHash)\""),
+            SwiftNexusAPI.Operations.GetProposal.id: proposal(),
+            SwiftNexusAPI.Operations.GetProposalVotes.id: votes,
+            SwiftNexusAPI.Operations.GetCommittee.id: committee,
+            SwiftNexusAPI.Operations.SearchGovernanceDReps.id: dreps,
         ]
     }
 
@@ -341,12 +383,129 @@ struct NexusTests {
         #expect(actions.first?.expiresAfter == 335)
     }
 
+    private var infoAction: GovActionID {
+        get throws { GovActionID(transactionID: try TransactionId(from: .string(NexusFixture.txHash)), govActionIndex: 0) }
+    }
+
+    @Test("A governance action is read from its transaction, with Nexus's status")
+    func govActionInfo() async throws {
+        let (context, log) = try await context()
+        let info = try await context.govActionInfo(govActionID: try infoAction)
+        guard case .infoAction = info.govAction else {
+            Issue.record("expected an info action, got \(String(describing: info.govAction))")
+            return
+        }
+        #expect(info.proposedIn == 328)
+        #expect(info.expiresAfter == 335)
+        #expect(info.status == nil)
+        let request = try #require(log.first(SwiftNexusAPI.Operations.GetProposal.id))
+        #expect(request.request.path?.contains("\(NexusFixture.txHash)%230") == true)
+
+        let (enacted, _) = try await self.context([SwiftNexusAPI.Operations.GetProposal.id: NexusFixture.proposal(status: "ENACTED")])
+        let concluded = try await enacted.govActionInfo(govActionID: try infoAction)
+        #expect(concluded.status == .enacted)
+        #expect(concluded.enactedEpoch == nil)
+    }
+
+    @Test("An action the transaction does not make, or Nexus does not know, throws")
+    func govActionMissing() async throws {
+        let (context, _) = try await context()
+        let second = GovActionID(transactionID: try infoAction.transactionID, govActionIndex: 1)
+        await #expect(throws: CardanoChainError.self) { _ = try await context.govActionInfo(govActionID: second) }
+
+        let (missing, _) = try await self.context([SwiftNexusAPI.Operations.GetProposal.id: .empty(status: 404)])
+        await #expect(throws: CardanoChainError.self) { _ = try await missing.govActionInfo(govActionID: try infoAction) }
+
+        let (odd, _) = try await self.context([SwiftNexusAPI.Operations.GetProposal.id: NexusFixture.proposal(status: "PONDERING")])
+        await #expect(throws: CardanoChainError.self) { _ = try await odd.govActionInfo(govActionID: try infoAction) }
+    }
+
+    @Test("Votes: one per voter, the latest, in the order first cast")
+    func govActionVotes() async throws {
+        let (context, _) = try await context()
+        let votes = try await context.govActionVotes(govActionID: try infoAction)
+        #expect(votes.deposit == 1_000_000_000)
+        #expect(votes.anchor?.anchorUrl.absoluteString.contains("hamster-stake-pool.de") == true)
+        #expect(votes.dRepVotes.count == 1)
+        #expect(votes.dRepVotes.first?.vote == .no)
+        #expect(votes.committeeVotes.count == 1)
+        #expect(votes.committeeVotes.first?.vote == .yes)
+        guard case .scriptHash(let hot) = votes.committeeVotes.first?.credential.credential else {
+            Issue.record("the committee vote should be from a script hot key")
+            return
+        }
+        #expect(hot.payload.toHex == NexusFixture.ccHot)
+        #expect(votes.stakePoolVotes.map(\.vote) == [.abstain])
+        #expect(try votes.stakePoolVotes.first?.poolOperator == PoolOperator(from: NexusFixture.pool))
+    }
+
+    @Test("Every action reads each transaction once")
+    func govActionsAll() async throws {
+        let list = MockRoute.json("""
+            {"items":[{"txHash":"\(NexusFixture.txHash)","index":0,"slot":140301482,"type":"INFO_ACTION","status":"LIVE",
+                       "submittedEpoch":328,"expiresEpoch":335}],"page":1,"pageSize":100,"total":1}
+            """)
+        let (context, log) = try await context([SwiftNexusAPI.Operations.GetProposals.id: list])
+        let all = try await context.govActionsAll()
+        #expect(all.count == 1)
+        #expect(all.first?.expiresAfter == 335)
+        #expect(log.all.filter { $0.operationID == SwiftNexusAPI.Operations.TransactionsCbor.id }.count == 1)
+    }
+
+    @Test("Committee state, with terms and quorum but no hot credentials")
+    func committeeState() async throws {
+        let (context, _) = try await context()
+        let state = try await context.committeeState()
+        #expect(state.members.count == 3)
+        #expect(state.threshold == (try UnitInterval(numerator: 2, denominator: 3)))
+        #expect(state.members.allSatisfy { $0.hotCredential == nil })
+        #expect(state.members.map(\.expiration) == [372, 372, 320])
+        #expect(state.members.map { $0.status == .active } == [true, true, false])
+        guard case .verificationKeyHash = state.members[2].coldCredential.credential else {
+            Issue.record("the third member's cold credential is a key")
+            return
+        }
+    }
+
+    @Test("Committee members by cold credential, and by current hot key only")
+    func committeeMembers() async throws {
+        let (context, _) = try await context()
+        let cold = CommitteeColdCredential(credential: .scriptHash(
+            ScriptHash(payload: Data(hex: "84aebcfd3e00d0f87af918fc4b5e00135f407e379893df7e7d392c6a")!)))
+        #expect(try await context.committeeMemberInfo(cold: cold).expiration == 372)
+        let asKey = CommitteeColdCredential(credential: .verificationKeyHash(
+            VerificationKeyHash(payload: Data(hex: "84aebcfd3e00d0f87af918fc4b5e00135f407e379893df7e7d392c6a")!)))
+        await #expect(throws: CardanoChainError.self) { _ = try await context.committeeMemberInfo(cold: asKey) }
+
+        let current = CommitteeHotCredential(credential: .scriptHash(
+            ScriptHash(payload: Data(hex: "2ea7a78eb914d988b9d368ed88906f3bc9fc5421667dea6a366710ec")!)))
+        let member = try await context.committeeMemberInfo(hot: current)
+        #expect(member.coldCredential == cold)
+        #expect(member.hotCredential == current)
+        let replaced = CommitteeHotCredential(credential: .scriptHash(
+            ScriptHash(payload: Data(hex: "4a8227024748d7ff9d52cb0ed38b715b8c41833ddfd13c0ddca93d76")!)))
+        await #expect(throws: CardanoChainError.self) { _ = try await context.committeeMemberInfo(hot: replaced) }
+    }
+
+    @Test("Stake distributions leave out retired DReps and pools without stake")
+    func distributions() async throws {
+        let pools = MockRoute.json("""
+            [{"poolIdBech32":"\(NexusFixture.pool)","poolStatus":"UPDATE","activeStake":900000},
+             {"poolIdBech32":"pool1pu5jlj4q9w9jlxeu370a3c9myx47md5j5m2str0naunn2q3lkdy","poolStatus":"RETIRED","activeStake":null}]
+            """)
+        let (context, _) = try await context([SwiftNexusAPI.Operations.GetPools.id: pools])
+        let dreps = try await context.drepStakeDistribution()
+        #expect(dreps.map(\.stake) == [400_697_542_339_535, 60_605_456_997_549])
+        #expect(try dreps.first?.drep == DRep(from: NexusFixture.drep))
+        let spos = try await context.spoStakeDistribution()
+        #expect(spos.count == 1)
+        #expect(spos.first?.stake == 900_000)
+    }
+
     @Test("Routes Nexus does not serve throw notImplemented")
     func unsupported() async throws {
         let (context, _) = try await context()
         await #expect(throws: CardanoChainError.self) { _ = try await context.treasury() }
-        await #expect(throws: CardanoChainError.self) { _ = try await context.committeeState() }
-        await #expect(throws: CardanoChainError.self) { _ = try await context.drepStakeDistribution() }
-        await #expect(throws: CardanoChainError.self) { _ = try await context.govActionsAll() }
+        await #expect(throws: CardanoChainError.self) { _ = try await context.kesPeriodInfo(pool: nil, opCert: nil) }
     }
 }

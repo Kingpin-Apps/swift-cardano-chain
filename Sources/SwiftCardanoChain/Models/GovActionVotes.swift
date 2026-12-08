@@ -53,6 +53,10 @@ public struct GovActionVotes: Codable, CustomStringConvertible, Equatable, Senda
     public var enactedEpoch: UInt64?
     public var droppedEpoch: UInt64?
     public var expiredEpoch: UInt64?
+    /// The status a provider reports without the epoch the action reached it.
+    /// ``status`` falls back to it when no epoch is known. `nil` for an action
+    /// still open.
+    public var reportedStatus: GovActionStatus?
 
     public var status: GovActionStatus? {
         if enactedEpoch != nil {
@@ -64,7 +68,7 @@ public struct GovActionVotes: Codable, CustomStringConvertible, Equatable, Senda
         } else if expiredEpoch != nil {
             return .expired
         } else {
-            return nil
+            return reportedStatus
         }
     }
 
@@ -82,7 +86,8 @@ public struct GovActionVotes: Codable, CustomStringConvertible, Equatable, Senda
         ratifiedEpoch: UInt64? = nil,
         enactedEpoch: UInt64? = nil,
         droppedEpoch: UInt64? = nil,
-        expiredEpoch: UInt64? = nil
+        expiredEpoch: UInt64? = nil,
+        reportedStatus: GovActionStatus? = nil
     ) {
         self.govActionId = govActionId
         self.govAction = govAction
@@ -98,6 +103,7 @@ public struct GovActionVotes: Codable, CustomStringConvertible, Equatable, Senda
         self.enactedEpoch = enactedEpoch
         self.droppedEpoch = droppedEpoch
         self.expiredEpoch = expiredEpoch
+        self.reportedStatus = reportedStatus
     }
 
     public var description: String {
@@ -116,6 +122,7 @@ public struct GovActionVotes: Codable, CustomStringConvertible, Equatable, Senda
         case govActionId, govAction, committeeVotes, dRepVotes, stakePoolVotes
         case deposit, depositReturnAddr, anchor
         case proposedIn, expiresAfter, ratifiedEpoch, enactedEpoch, droppedEpoch, expiredEpoch
+        case reportedStatus
     }
 
     public init(from decoder: Decoder) throws {
@@ -134,6 +141,7 @@ public struct GovActionVotes: Codable, CustomStringConvertible, Equatable, Senda
         self.enactedEpoch = try c.decodeIfPresent(UInt64.self, forKey: .enactedEpoch)
         self.droppedEpoch = try c.decodeIfPresent(UInt64.self, forKey: .droppedEpoch)
         self.expiredEpoch = try c.decodeIfPresent(UInt64.self, forKey: .expiredEpoch)
+        self.reportedStatus = try c.decodeIfPresent(GovActionStatus.self, forKey: .reportedStatus)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -152,6 +160,7 @@ public struct GovActionVotes: Codable, CustomStringConvertible, Equatable, Senda
         try c.encodeIfPresent(enactedEpoch, forKey: .enactedEpoch)
         try c.encodeIfPresent(droppedEpoch, forKey: .droppedEpoch)
         try c.encodeIfPresent(expiredEpoch, forKey: .expiredEpoch)
+        try c.encodeIfPresent(reportedStatus, forKey: .reportedStatus)
     }
 
     /// Project this aggregate down to a `GovActionInfo` for reuse with the existing
@@ -165,7 +174,8 @@ public struct GovActionVotes: Codable, CustomStringConvertible, Equatable, Senda
             ratifiedEpoch: ratifiedEpoch,
             enactedEpoch: enactedEpoch,
             droppedEpoch: droppedEpoch,
-            expiredEpoch: expiredEpoch
+            expiredEpoch: expiredEpoch,
+            reportedStatus: reportedStatus
         )
     }
 }

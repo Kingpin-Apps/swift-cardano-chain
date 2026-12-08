@@ -36,18 +36,23 @@ Served from Iagon's API:
 - ``ChainContext/utxo(input:)``, with whether the output is spent
 - Transaction CBOR, submission and evaluation
 - Stake address information, stake pools and stake pool details
-- DRep information and open governance actions
+- DRep information, open governance actions and an action's details
 
 Iagon has no route for these, so they throw ``CardanoChainError/notImplemented(_:)``:
 
-- ``ChainContext/govActionInfo(govActionID:)``, ``ChainContext/govActionVotes(govActionID:)``
-  and ``ChainContext/govActionsAll()``
+- ``ChainContext/govActionVotes(govActionID:)`` and ``ChainContext/govActionsAll()``: Iagon
+  lists votes per DRep and per pool, not per action
 - ``ChainContext/committeeMemberInfo(cold:)``, ``ChainContext/committeeMemberInfo(hot:)`` and
   ``ChainContext/committeeState()``
-- ``ChainContext/drepStakeDistribution()`` and ``ChainContext/spoStakeDistribution()``
+- ``ChainContext/drepStakeDistribution()`` and ``ChainContext/spoStakeDistribution()``: Iagon
+  gives one DRep's or pool's stake at a time, thousands of requests for a whole distribution
 - ``ChainContext/kesPeriodInfo(pool:opCert:)``
 
 Things to know:
+
+- ``ChainContext/govActionInfo(govActionID:)`` reads Iagon's proposal list to find the action
+  (Iagon has no route for one), and the action's body from the transaction that proposed it.
+  The list gives no epoch the action was proposed in, so ``GovActionInfo/proposedIn`` is `nil`.
 
 - ``ChainContext/utxo(input:)`` takes at least three requests. Iagon reports spending only in
   an address's output history, so the context reads the transaction's outputs, then the
