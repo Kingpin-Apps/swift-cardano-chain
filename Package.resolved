@@ -1,5 +1,5 @@
 {
-  "originHash" : "6400c743136fee340b94cbcb6fdd9c20bb005dbd951ecf26f4a7a84dcfd6e783",
+  "originHash" : "298eb5b6c7f548d95b5096f96a8139ce1847f141dc5431aca6de1893f0be230c",
   "pins" : [
     {
       "identity" : "base32",
@@ -159,8 +159,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Kingpin-Apps/swift-blockfrost-api.git",
       "state" : {
-        "revision" : "991ce563a1989b4b482a9ec8e7210d1a7337a032",
-        "version" : "0.3.0"
+        "revision" : "d29b9c0bf69a36f57519cec18aad82533d54e12b",
+        "version" : "0.4.0"
       }
     },
     {
