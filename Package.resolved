@@ -375,8 +375,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Kingpin-Apps/swift-nexus-api.git",
       "state" : {
-        "revision" : "eb7c2dfa16e5307b76fb958fba9a6a83cfdce4d6",
-        "version" : "0.1.1"
+        "revision" : "5759bd7c0431182ca728716537bb042925689bed",
+        "version" : "0.1.2"
       }
     },
     {
