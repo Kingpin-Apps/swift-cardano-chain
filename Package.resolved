@@ -1,5 +1,5 @@
 {
-  "originHash" : "298eb5b6c7f548d95b5096f96a8139ce1847f141dc5431aca6de1893f0be230c",
+  "originHash" : "6cfe259cac77bbc310773b3dbd153dae1814cc819ab12634dce93e749a861486",
   "pins" : [
     {
       "identity" : "base32",
@@ -303,8 +303,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Kingpin-Apps/swift-iagon-insight-api.git",
       "state" : {
-        "revision" : "4e381cf5f1fafb50ca52b3d2ecc4a86db05ddaeb",
-        "version" : "0.2.0"
+        "revision" : "312e6a55604d4e7b7d52f960b7f23c6347a51138",
+        "version" : "0.3.0"
       }
     },
     {
