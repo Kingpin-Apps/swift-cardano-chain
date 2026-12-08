@@ -567,7 +567,8 @@ public actor BlockFrostChainContext: ChainContext {
 
     /// Gets the UTxOs for a given address.
     /// - Parameter address: The address to get the `UTxO`s for.
-    /// - Returns: A list of `UTxO`s.
+    /// - Returns: A list of `UTxO`s. Empty for an address that has never been on chain
+    ///   (Blockfrost answers 404 for those).
     public func utxos(address: Address) async throws -> [UTxO] {
         let bech32 = try address.toBech32()
         let results = try await allPages("Blockfrost UTxOs of \(bech32)") { count, page in
@@ -578,8 +579,12 @@ public actor BlockFrostChainContext: ChainContext {
                     query: .init(count: count, page: page, order: .asc)
                 )
             )
+            // Blockfrost answers 404 for an address no transaction has touched. It has no
+            // UTxOs, like any other empty address. A 404 on a later page is still an error.
+            var neverSeen = false
+            if page == 1, case .notFound = addressUtxos { neverSeen = true }
             do {
-                return try addressUtxos.ok.body.json
+                return neverSeen ? [] : try addressUtxos.ok.body.json
             } catch {
                 throw CardanoChainError.blockfrostError("Failed to get UTxOs: \(addressUtxos)")
             }

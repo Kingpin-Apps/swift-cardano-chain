@@ -533,3 +533,68 @@ struct AuditFixesBlockfrostTests {
         #expect(try await context.era() == .conway)
     }
 }
+
+// MARK: - Addresses never seen on chain
+
+/// Answers the address-UTxO route with `status` on the listed pages and an empty
+/// list on the rest; everything else goes to `MockTransport`.
+private struct AddressUtxoStatusTransport: ClientTransport {
+    let status: HTTPResponse.Status
+    let pages: Set<String>
+    let firstPage: Data?
+
+    func send(
+        _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String
+    ) async throws -> (HTTPResponse, HTTPBody?) {
+        guard operationID == "get/addresses/{address}/utxos" else {
+            return try await MockTransport().send(request, body: body, baseURL: baseURL, operationID: operationID)
+        }
+        let page = queryValue(request, "page") ?? "1"
+        let headers: HTTPFields = [.contentType: "application/json"]
+        if pages.contains(page) {
+            let error = #"{"status_code":\#(status.code),"error":"Not Found","message":"The requested component has not been found."}"#
+            return (HTTPResponse(status: status, headerFields: headers), .init(error))
+        }
+        if page == "1", let firstPage { return (HTTPResponse(status: .ok, headerFields: headers), .init(firstPage)) }
+        return (HTTPResponse(status: .ok, headerFields: headers), .init("[]"))
+    }
+}
+
+@Suite("Blockfrost unused addresses")
+struct BlockfrostUnusedAddressTests {
+    private func context(_ transport: AddressUtxoStatusTransport) async throws -> BlockFrostChainContext {
+        try await BlockFrostChainContext(
+            projectId: "fake-project-id",
+            network: .preview,
+            client: Client(
+                serverURL: URL(string: "https://cardano-preview.blockfrost.io/api/v0")!,
+                transport: transport
+            )
+        )
+    }
+
+    @Test("utxos(address:) is empty for an address Blockfrost has never seen (404)")
+    func notFoundIsEmpty() async throws {
+        let transport = AddressUtxoStatusTransport(status: .notFound, pages: ["1"], firstPage: nil)
+        let utxos = try await context(transport).utxos(address: try Address(from: .string(testAddress)))
+        #expect(utxos.isEmpty)
+    }
+
+    @Test("utxos(address:) still throws on other errors", arguments: [400, 403, 500])
+    func otherErrorsThrow(code: Int) async throws {
+        let transport = AddressUtxoStatusTransport(status: .init(code: code), pages: ["1"], firstPage: nil)
+        let chain = try await context(transport)
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await chain.utxos(address: try Address(from: .string(testAddress)))
+        }
+    }
+
+    @Test("utxos(address:) throws on a 404 after the first page")
+    func notFoundOnLaterPageThrows() async throws {
+        let transport = AddressUtxoStatusTransport(status: .notFound, pages: ["2"], firstPage: utxoRows(100))
+        let chain = try await context(transport)
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await chain.utxos(address: try Address(from: .string(testAddress)))
+        }
+    }
+}
