@@ -30,7 +30,7 @@ context's ``KupoChainContext/networkId``; the data comes from whatever Kupo is f
 Add the package to your `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/Kingpin-Apps/swift-cardano-chain.git", from: "0.18.0")
+.package(url: "https://github.com/Kingpin-Apps/swift-cardano-chain.git", from: "0.19.0")
 ```
 
 ## Creating a Context

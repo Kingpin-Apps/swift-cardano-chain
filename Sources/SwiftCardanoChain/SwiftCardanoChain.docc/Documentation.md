@@ -34,7 +34,7 @@ Linux:
 // swift-tools-version: 6.1
 .package(
     url: "https://github.com/Kingpin-Apps/swift-cardano-chain.git",
-    from: "0.18.0",
+    from: "0.19.0",
     traits: ["CLIBackends"]   // or ["NodeSocket"]
 )
 ```
