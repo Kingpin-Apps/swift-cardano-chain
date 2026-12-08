@@ -40,6 +40,9 @@ enum ProviderLive {
     static let updateCommittee = "729daaf2f9f89f842a61f6e3ebf7e57d16d6fa4116e29c13114780cb39090850" // enacted
     static let treasuryWithdrawal = "72491608dc1a500d38613214069a2bd3b7e9a0e670d5abd7d6374e6bb54fc0e8" // expired
 
+    /// A preprod treasury withdrawal whose votes Nexus answers only with 503 or 504.
+    static let nexusVotesOutage = "0e6f88b31c0b746bc7768d97cf2f27660602ad471a3f3e861ec122643989ce3d"
+
     static func action(_ hash: String, _ index: UInt16 = 0) throws -> GovActionID {
         GovActionID(transactionID: try TransactionId(from: .string(hash)), govActionIndex: index)
     }
@@ -228,8 +231,19 @@ struct ProviderLiveTests {
 
     @Test("Nexus preprod: every governance action", .enabled(if: ProviderLive.nexusPreprod && ProviderLive.slow))
     func nexusAllActions() async throws {
-        let all = try await NexusChainContext(network: .preprod).govActionsAll()
-        #expect(all.count > 100)
-        #expect(Set(all.map { try! $0.govActionId.id() }).count == all.count)
+        let context = try await NexusChainContext(network: .preprod)
+        // Since 2026-12-08 Nexus answers 503 or 504 for this one action's votes, at any
+        // page size, so govActionsAll() throws rather than return the action without its
+        // votes. When Nexus serves them again this known issue stops matching and the
+        // test reports it, so the marker can be removed.
+        try await withKnownIssue("Nexus cannot serve the votes of preprod action \(ProviderLive.nexusVotesOutage)#0") {
+            let all = try await context.govActionsAll()
+            #expect(all.count > 100)
+            #expect(Set(all.map { try! $0.govActionId.id() }).count == all.count)
+        } matching: { issue in
+            guard let error = issue.error else { return false }
+            let text = String(describing: error)
+            return text.contains(ProviderLive.nexusVotesOutage) && (text.contains("504") || text.contains("503"))
+        }
     }
 }

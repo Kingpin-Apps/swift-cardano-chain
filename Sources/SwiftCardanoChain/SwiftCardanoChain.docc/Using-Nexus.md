@@ -80,7 +80,10 @@ Nexus has no route for these, so they throw ``CardanoChainError/notImplemented(_
   the status, and ``GovActionInfo/status`` falls back to it.
 - Votes are one per voter: the latest. Nexus does not list a voter's earlier votes.
 - ``ChainContext/govActionsAll()`` makes two requests or more per action, a few hundred on
-  mainnet.
+  mainnet. If Nexus cannot serve one action's votes, the whole call throws rather than return
+  that action with no votes. Since 2026-12-08 this happens on preprod: Nexus answers 503 or 504
+  for the votes of `0e6f88b3…#0` at any page size, so `govActionsAll()` fails there until
+  Nexus fixes it. ``ChainContext/govActionVotes(govActionID:)`` works for the other preprod actions checked.
 - Nexus lists each committee member's hot key hashes without saying whether they are keys or
   scripts. So ``CommitteeStateInfo/Member/hotCredential``, and
   ``CommitteeMemberInfo/hotCredential`` from a cold lookup, are `nil`.
@@ -108,8 +111,8 @@ Nexus has no route for these, so they throw ``CardanoChainError/notImplemented(_
 - Submit: no transaction was submitted (no mainnet submits; preprod needs funded keys).
 - Evaluate: it needs a real script transaction. The shape of Nexus's answer comes from its
   spec's description.
-- ``ChainContext/govActionsAll()`` on preprod: the test exists but needs `PROVIDER_LIVE_SLOW=1`
-  and has not been run.
+- ``ChainContext/govActionsAll()`` on preprod end to end: it stops at the action Nexus cannot
+  serve (see above). The slow live test (`PROVIDER_LIVE_SLOW=1`) marks that as a known issue.
 
 ## Live Tests
 
