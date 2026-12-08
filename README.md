@@ -4,7 +4,7 @@
 
 # SwiftCardanoChain
 
-A Swift library for interacting with the Cardano blockchain through a unified `ChainContext` protocol backed by nine pluggable implementations.
+A Swift library for interacting with the Cardano blockchain through a unified `ChainContext` protocol backed by twelve pluggable implementations.
 
 ## Installation
 
@@ -75,7 +75,8 @@ Every context conforms to the same protocol, which covers:
 - Querying treasury balance, DRep / SPO stake distributions, full constitutional committee state, and per-proposal vote tallies
 
 Not every backend can answer every query: a call a backend has no source for throws
-`CardanoChainError.notImplemented`. The per-backend DocC guides list what each can and cannot do.
+`CardanoChainError.notImplemented`. The per-backend DocC guides list what each can and cannot do,
+and [Choosing a hosted API](#choosing-a-hosted-api) compares the contexts that need no node.
 
 ## Getting Started
 
@@ -102,23 +103,95 @@ Supports `.mainnet`, `.preprod` and `.preview`.
 ### Blockfrost replacements (Demeter, Iagon Insight, Nexus)
 
 Blockfrost.io is shutting down: preview closes 2026-12-15, preprod 2026-12-30 and mainnet
-2027-01-31. Demeter serves the same API; Iagon Insight and Nexus are read through their own
-APIs. Each has its own context:
+2027-01-31. Demeter serves the same API. Iagon Insight and Nexus are read through their own
+APIs, with the generated [SwiftIagonInsightAPI](https://github.com/Kingpin-Apps/swift-iagon-insight-api)
+and [SwiftNexusAPI](https://github.com/Kingpin-Apps/swift-nexus-api) clients.
+
+#### Demeter
 
 ```swift
 let demeter = try await DemeterChainContext(apiKey: "dmtr_...", network: .preprod)   // or DEMETER_API_KEY
-let iagon   = try await IagonInsightChainContext(apiKey: "iagi_...", network: .mainnet) // or IAGON_API_KEY
-let nexus   = try await NexusChainContext(network: .preprod) // NEXUS_API_KEY, NEXUS_API_KEY_PREPROD or NEXUS_API_KEY_PREVIEW
 ```
 
-| Provider | Networks | Throws `notImplemented` for |
-|---|---|---|
-| Demeter | mainnet, preprod, preview (one network per key) | mempool, IPFS, webhooks (not part of `ChainContext`) |
-| Iagon Insight | mainnet, preprod | proposal votes, all governance actions, committee, stake distributions, KES period info |
-| Nexus | mainnet, preprod, preview (one network per key) | treasury, KES period info |
+Mainnet, preprod and preview, one network per key. Demeter's mempool, IPFS and webhooks are not
+part of `ChainContext`.
+
+#### Iagon Insight
+
+```swift
+let iagon = try await IagonInsightChainContext(network: .mainnet)                    // IAGON_API_KEY
+let iagon = try await IagonInsightChainContext(apiKey: "iagi_...", network: .preprod)
+```
+
+- **Networks:** mainnet and preprod. One key serves both. Preview throws `unsupportedNetwork`.
+- **Serves:** chain state, protocol parameters, the treasury, UTxOs with inline datums and
+  reference scripts (each script checked against its hash), `utxo(input:)` with spent status,
+  transaction CBOR, submit and evaluate, stake addresses, pools, DReps, open governance actions
+  and `govActionInfo`.
+- **Throws `notImplemented`:** `govActionVotes`, `govActionsAll`, the committee calls, both stake
+  distributions and `kesPeriodInfo`. Iagon has no route for them.
+- **Things to know:** `govActionInfo` reads the whole proposal list and leaves `proposedIn`
+  `nil`. `utxo(input:)` takes three requests or more. `DRepInfo.anchor` is `nil`, because Iagon
+  gives no anchor hash.
+
+#### Nexus
+
+```swift
+let nexus = try await NexusChainContext(network: .preprod)                   // NEXUS_API_KEY_PREPROD
+let nexus = try await NexusChainContext(apiKey: "nxs_...", network: .mainnet)
+```
+
+- **Networks:** mainnet, preprod and preview, one network per key. Each network reads its own
+  variable: `NEXUS_API_KEY`, `NEXUS_API_KEY_PREPROD` or `NEXUS_API_KEY_PREVIEW`. A key used for
+  the wrong network is refused with `400 Network Mismatch`.
+- **Serves:** everything Iagon does except the treasury, plus `govActionVotes`, `govActionsAll`,
+  `committeeState`, both `committeeMemberInfo` lookups, and the DRep and SPO stake
+  distributions.
+- **Throws `notImplemented`:** `treasury` and `kesPeriodInfo`.
+- **Things to know:** concluded actions carry their status in `reportedStatus`, without the
+  epoch. Votes are the latest per voter. Committee hot credentials are `nil`, and a hot-key
+  lookup matches only a member's current key. The DRep distribution leaves out retired DReps and
+  the always-abstain and always-no-confidence entries. The SPO distribution reads every pool ever
+  registered, 100 per request. `govActionsAll` makes a few hundred requests on mainnet.
+
+Both contexts read a governance action's body, deposit, return account and anchor from the
+transaction that proposed it, not from the provider's JSON. The DocC guides *Using
+IagonInsightChainContext* and *Using NexusChainContext* have the full details.
+
+To keep keys out of your shell, run through 1Password:
+
+```bash
+op run --env-file ~/.secrets.env -- swift run my-tool
+```
 
 To point `BlockFrostChainContext` at any other Blockfrost-compatible server (a self-hosted
 Dolos or Yaci Store), pass `basePath`.
+
+### Choosing a Hosted API
+
+| Requirement | BlockFrost | Demeter¹ | Koios | Iagon Insight | Nexus |
+|---|:---:|:---:|:---:|:---:|:---:|
+| Networks | main, preprod, preview | main, preprod, preview | main, preprod, preview, guildnet, sanchonet | main, preprod | main, preprod, preview |
+| Chain state, UTxOs, tx CBOR, submit, evaluate, stake, pools, DReps, open actions | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `treasury` | ✓ | ✓ | ✓ | ✓ | |
+| `govActionInfo` | ✓ | ✓ | ✓ | ✓² | ✓³ |
+| `govActionVotes`, `govActionsAll` | ✓ | ✓ | ✓ | | ✓³ |
+| `committeeState`, `committeeMemberInfo` | ✓ | ✓ | ✓ | | ✓⁴ |
+| `drepStakeDistribution`, `spoStakeDistribution` | | | | | ✓⁵ |
+| `kesPeriodInfo` | ✓ | ✓ | ✓ | | |
+
+A blank cell throws `notImplemented`.
+
+1. Same code as `BlockFrostChainContext`. Whether Demeter answers every route has not been
+   checked one by one.
+2. `proposedIn` is `nil`.
+3. Concluded status without its epoch (`reportedStatus`); latest vote per voter.
+4. Hot credentials `nil`; hot lookup by current key only; no resignations.
+5. No retired DReps or always-abstain/no-confidence entries; active pool stake only.
+
+Nexus covers the most. Koios or Demeter add the treasury and KES information but no
+distributions. For the ledger's own answer, use a node-backed context (Ogmios, or `cardano-cli`
+and NodeSocket with their traits).
 
 ### Koios (Community API — No Local Node)
 
@@ -435,7 +508,7 @@ for (redeemer, eu) in units {
 
 | Context | How scripts are evaluated |
 |---|---|
-| BlockFrost, Koios, Ogmios | Remotely, by the service |
+| BlockFrost, Demeter, Koios, Iagon Insight, Nexus, Ogmios | Remotely, by the service |
 | YaciDevkit | Remotely, through Yaci Store; needs DevKit started with Ogmios enabled |
 | UTxO RPC | Remote `EvalTx`, falling back to local evaluation when the server cannot evaluate |
 | CardanoCLI, NodeSocket | Locally: inputs are resolved from the node, then run through the UPLC CEK machine in-process |
@@ -551,7 +624,7 @@ let spoStake  = try await context.spoStakeDistribution()
 
 CardanoCLI and NodeSocket answer both from the ledger. Nexus answers both from its DRep and
 pool lists, without the always-abstain and always-no-confidence entries. YaciDevkit answers
-the DRep distribution only; BlockFrost, Koios, Ogmios and Iagon Insight throw `notImplemented`
+the DRep distribution only; BlockFrost, Demeter, Koios, Ogmios and Iagon Insight throw `notImplemented`
 for both; Kupo and UTxO RPC pass them to the wrapped context; OfflineTransfer serves the saved
 entries.
 
@@ -657,17 +730,18 @@ do {
 
 ## Network Support
 
-| Network | BlockFrost | Koios | Ogmios | Kupo | UTxO RPC | CardanoCLI | NodeSocket | YaciDevkit | OfflineTransfer |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| mainnet      | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
-| preprod      | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
-| preview      | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
-| guildnet     |   | ✓ | ✓ | ✓ | ✓ | ✓ | ✓¹ |   | ✓ |
-| sanchonet    |   | ✓ | ✓ | ✓ | ✓ | ✓ | ✓¹ |   | ✓ |
-| local devnet |   |   | ✓ | ✓ | ✓ | ✓ | ✓¹ | ✓ | ✓ |
+| Network | BlockFrost | Demeter | Koios | Iagon Insight | Nexus | Ogmios | Kupo | UTxO RPC | CardanoCLI | NodeSocket | YaciDevkit | OfflineTransfer |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| mainnet      | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
+| preprod      | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
+| preview      | ✓ | ✓ | ✓ |   | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
+| guildnet     |   |   | ✓ |   |   | ✓ | ✓ | ✓ | ✓ | ✓¹ |   | ✓ |
+| sanchonet    |   |   | ✓ |   |   | ✓ | ✓ | ✓ | ✓ | ✓¹ |   | ✓ |
+| local devnet |   |   |   |   |   | ✓ | ✓ | ✓ | ✓ | ✓¹ | ✓ | ✓ |
 
-- BlockFrost and Koios throw `CardanoChainError.unsupportedNetwork` from their initialisers for
-  any other network.
+- BlockFrost, Demeter, Koios, Iagon Insight and Nexus throw `CardanoChainError.unsupportedNetwork`
+  from their initialisers for any other network. Demeter and Nexus keys each serve one network;
+  one Iagon Insight key serves both of its networks.
 - Ogmios, Kupo, UTxO RPC and CardanoCLI work with whatever network the server or node behind
   them follows; CardanoCLI passes `--testnet-magic` for every network except mainnet.
 - ¹ NodeSocket needs `init(networkConfig:network:)` with `connection.networkMagic` set for
@@ -681,6 +755,8 @@ do {
 |---|---|
 | BlockFrost | Epoch (until the epoch's end time), protocol params (per epoch), genesis params (permanent) |
 | Koios | Epoch (until the epoch's end time), protocol params (per epoch), genesis params (permanent) |
+| Demeter | As BlockFrost |
+| Iagon Insight, Nexus | Protocol params (per epoch; the epoch is checked on each call), genesis params (permanent) |
 | CardanoCLI | Tip slot and epoch (20s), protocol params (per epoch), genesis params (permanent), UTxOs (per tip slot + address) |
 | Ogmios | Epoch (20s), protocol params (per epoch), genesis params (permanent) |
 | NodeSocket | Epoch (20s), protocol params (per epoch), genesis params (permanent) |

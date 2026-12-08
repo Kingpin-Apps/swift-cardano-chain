@@ -21,3 +21,7 @@ see <doc:Using-IagonInsight> and <doc:Using-Nexus>.
 
 To point `BlockFrostChainContext` at any other Blockfrost-compatible server (a self-hosted
 Dolos or Yaci Store), pass `basePath`.
+
+## See Also
+
+- <doc:Choosing-a-Hosted-API>

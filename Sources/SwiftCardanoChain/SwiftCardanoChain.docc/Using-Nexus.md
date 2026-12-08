@@ -4,80 +4,136 @@ Query Cardano through the Nexus API by Gero.
 
 ## Overview
 
-``NexusChainContext`` reads the chain through Nexus's own API with the generated
-`SwiftNexusAPI` client. It needs no local node.
+``NexusChainContext`` reads the chain through Nexus's own API, using the generated
+[SwiftNexusAPI](https://github.com/Kingpin-Apps/swift-nexus-api) client. It needs no node of
+your own, and it answers more of ``ChainContext`` than any other hosted API here, including
+governance, the constitutional committee and both stake distributions.
 
-Nexus serves mainnet, preprod and preview from one host. Each key belongs to one network.
+Nexus serves mainnet, preprod and preview from one server. Each API key belongs to one network.
 
-## Creating a Context
+## Keys and Networks
+
+Create one Nexus key (`nxs_...`) for each network you use. The context reads the network's own
+environment variable unless you pass `apiKey`:
+
+| Network | Environment variable |
+|---|---|
+| `.mainnet` | `NEXUS_API_KEY` |
+| `.preprod` | `NEXUS_API_KEY_PREPROD` |
+| `.preview` | `NEXUS_API_KEY_PREVIEW` |
 
 ```swift
 import SwiftCardanoChain
 
-// From the network's own variable (recommended):
-// NEXUS_API_KEY (mainnet), NEXUS_API_KEY_PREPROD or NEXUS_API_KEY_PREVIEW
+// From the network's own variable (recommended)
 let context = try await NexusChainContext(network: .preprod)
 
 // Or with the key directly
 let context = try await NexusChainContext(apiKey: "nxs_...", network: .mainnet)
 ```
 
-Every request names the context's network. If the key is for another network, Nexus refuses
-the request with 400 Network Mismatch, so the context never answers for the wrong chain.
+A missing key throws ``CardanoChainError/invalidArgument(_:)`` before any request is made. Any
+network other than mainnet, preprod or preview throws
+``CardanoChainError/unsupportedNetwork(_:)``.
 
-## What Nexus Can and Cannot Answer
+Every request names the context's network. If the key is for another network, Nexus refuses the
+request with `400 Network Mismatch`, so the context never answers for the wrong chain.
 
-Served from Nexus's API:
+To keep keys out of your shell, run through 1Password:
 
-- Genesis parameters, epoch, era, chain tip and last block slot
-- Protocol parameters, including the ledger-ordered Plutus cost models
-- UTxOs at an address, decoded from the ledger CBOR Nexus sends for each output
-- ``ChainContext/utxo(input:)``, with whether the output is spent, in one request
-- Transaction CBOR, submission (sent as `application/cbor`) and evaluation
-- Stake address information, stake pools and stake pool details
-- DRep information, open governance actions, every governance action, and an action's
-  details and votes
-- The constitutional committee and its members
-- DRep and stake pool stake distributions
+```bash
+op run --env-file ~/.secrets.env -- swift run my-tool
+```
+
+## What Nexus Can Answer
+
+| Requirement | How it is served |
+|---|---|
+| Genesis parameters, epoch, era, chain tip, last block slot | Network, epoch and block routes |
+| Protocol parameters | Epoch parameters, with the Plutus cost models in ledger order |
+| ``ChainContext/utxos(address:)`` | Address UTxOs, 100 per request, each output decoded from its ledger CBOR |
+| ``ChainContext/utxo(input:)`` | One request, with whether the output is spent |
+| ``ChainContext/transactionCBOR(hash:)`` | Transaction CBOR |
+| Submit and evaluate | Sent as `application/cbor` |
+| ``ChainContext/stakeAddressInfo(address:)`` | Account information |
+| ``ChainContext/stakePools()`` and ``ChainContext/stakePoolInfo(poolId:)`` | Pool list and pool detail |
+| ``ChainContext/drepInfo(drep:)`` | DRep detail |
+| ``ChainContext/openGovActions()`` | Live proposals |
+| ``ChainContext/govActionInfo(govActionID:)`` | The proposal, plus the action body from the transaction that proposed it |
+| ``ChainContext/govActionVotes(govActionID:)`` | As above, plus every page of the proposal's votes |
+| ``ChainContext/govActionsAll()`` | Every proposal Nexus has indexed, with its votes |
+| ``ChainContext/committeeState()`` and both ``ChainContext/committeeMemberInfo(cold:)`` lookups | The committee route |
+| ``ChainContext/drepStakeDistribution()`` | Governance DRep search, every page |
+| ``ChainContext/spoStakeDistribution()`` | Pool list, every page |
 
 Nexus has no route for these, so they throw ``CardanoChainError/notImplemented(_:)``:
 
 - ``ChainContext/treasury()``
 - ``ChainContext/kesPeriodInfo(pool:opCert:)``
 
-Things to know:
+## Things to Know
 
 - A governance action's body, deposit, return account and anchor are read from the
   transaction that proposed it, not from Nexus's own description of it.
-- Nexus reports a concluded action's status (ratified, enacted, dropped, expired) but not
-  the epoch it reached it. The epoch fields stay `nil`, and ``GovActionInfo/reportedStatus``
-  carries the status, which ``GovActionInfo/status`` falls back to.
+- Nexus reports a concluded action's status (ratified, enacted, dropped, expired) but not the
+  epoch it reached it. The epoch fields stay `nil`. ``GovActionInfo/reportedStatus`` carries
+  the status, and ``GovActionInfo/status`` falls back to it.
 - Votes are one per voter: the latest. Nexus does not list a voter's earlier votes.
-- ``ChainContext/govActionsAll()`` makes two requests or more per action, a few hundred
-  on mainnet.
+- ``ChainContext/govActionsAll()`` makes two requests or more per action, a few hundred on
+  mainnet.
 - Nexus lists each committee member's hot key hashes without saying whether they are keys or
-  scripts, so ``CommitteeStateInfo/Member/hotCredential`` and
-  ``CommitteeMemberInfo/hotCredential`` from a cold lookup are `nil`. A member's status comes
-  from its term; Nexus does not report resignations.
-- ``ChainContext/committeeMemberInfo(hot:)`` finds a member by its current hot key only, the
-  last one Nexus lists for it.
-- ``ChainContext/drepStakeDistribution()`` leaves out retired DReps and the always-abstain
-  and always-no-confidence options, which Nexus's DRep list does not have.
+  scripts. So ``CommitteeStateInfo/Member/hotCredential``, and
+  ``CommitteeMemberInfo/hotCredential`` from a cold lookup, are `nil`.
+- A member's status comes from its term. Nexus does not report resignations.
+- ``ChainContext/committeeMemberInfo(hot:)`` finds a member by its current hot key only, the last
+  one Nexus lists for it. That this is the current one is based on one live example.
+- ``ChainContext/drepStakeDistribution()`` leaves out retired DReps. It also leaves out the
+  always-abstain and always-no-confidence options, because the only Nexus route that has them
+  answered 504 every time on preprod.
+- ``ChainContext/drepStakeDistribution()`` uses Nexus's governance DRep search, not its DRep
+  list. The DRep list is empty on preprod, and on mainnet it uses an undocumented field.
 - ``ChainContext/spoStakeDistribution()`` gives each pool's active stake and leaves out pools
-  with none. Nexus's pool list holds every pool ever registered, more than 6,000 on mainnet,
-  so it takes a page request per 100 pools.
+  with none. Nexus's pool list holds every pool ever registered, more than 6,000 on mainnet, so
+  it takes a request per 100 pools.
 - ``ChainContext/stakePools()`` leaves out retired pools.
 - Ratios such as execution prices arrive as JSON numbers. They are turned into exact
   fractions from their shortest decimal text, so `0.0000721` becomes `721/10000000`.
+- Lists are read 100 rows per request, to at most 1,000 pages. A longer list is refused, not
+  cut short: the context throws ``CardanoChainError/operationError(_:)`` rather than return
+  part of it.
+
+## Not Yet Tested Live
+
+- Preview: no preview key was available.
+- Submit: no transaction was submitted (no mainnet submits; preprod needs funded keys).
+- Evaluate: it needs a real script transaction. The shape of Nexus's answer comes from its
+  spec's description.
+- ``ChainContext/govActionsAll()`` on preprod: the test exists but needs `PROVIDER_LIVE_SLOW=1`
+  and has not been run.
+
+## Live Tests
+
+The package's live tests only read; they never submit. They run when the flag and the
+network's key are set:
+
+```bash
+NEXUS_LIVE_TESTS=1 op run --env-file ~/.secrets.env -- swift test --filter ProviderLiveTests
+```
+
+Add `PROVIDER_LIVE_SLOW=1` to also read every preprod governance action with its votes, a few
+hundred requests.
 
 ## Caching Behaviour
 
 | Data | Cache lifetime |
 |---|---|
 | Genesis parameters | For the life of the context |
-| Protocol parameters | Per epoch |
+| Protocol parameters | Per epoch (the epoch is checked on each call) |
+| Proposing transactions in ``ChainContext/govActionsAll()`` | For that one call |
+| Everything else | Not cached |
 
 ## See Also
 
+- <doc:Choosing-a-Hosted-API>
 - <doc:Using-IagonInsight>
 - <doc:Using-Blockfrost-Compatible>

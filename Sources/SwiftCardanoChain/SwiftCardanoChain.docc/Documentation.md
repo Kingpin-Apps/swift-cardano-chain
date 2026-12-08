@@ -1,10 +1,10 @@
 # ``SwiftCardanoChain``
 
-Interact with the Cardano blockchain through a unified Swift interface backed by nine pluggable chain context implementations.
+Interact with the Cardano blockchain through a unified Swift interface backed by twelve pluggable chain context implementations.
 
 ## Overview
 
-SwiftCardanoChain provides a single ``ChainContext`` protocol and nine concrete implementations, each suited to a different deployment scenario:
+SwiftCardanoChain provides a single ``ChainContext`` protocol and twelve concrete implementations, each suited to a different deployment scenario:
 
 | Context | When to use |
 |---|---|
@@ -50,6 +50,7 @@ Every context conforms to the same protocol, which covers:
 
 Not every backend can answer every query. A call a backend has no source for throws
 ``CardanoChainError/notImplemented(_:)``; each guide lists what its context can and cannot do.
+<doc:Choosing-a-Hosted-API> compares the five contexts that need no node of your own.
 
 ### Quick Start
 
@@ -63,6 +64,12 @@ let context = try await BlockFrostChainContext(
     network: .preview,
     environmentVariable: "BLOCKFROST_API_KEY"
 )
+
+// …or Nexus, with a key per network in NEXUS_API_KEY, NEXUS_API_KEY_PREPROD or NEXUS_API_KEY_PREVIEW
+let context = try await NexusChainContext(network: .preview)
+
+// …or Iagon Insight (mainnet and preprod), with IAGON_API_KEY
+let context = try await IagonInsightChainContext(network: .mainnet)
 
 // …or a node behind Ogmios
 let context = try await OgmiosChainContext(
@@ -212,7 +219,7 @@ How the scripts are run depends on the context:
 
 | Context | Evaluation |
 |---|---|
-| BlockFrost, Koios, Ogmios | Remote: the service evaluates against its ledger state |
+| BlockFrost, Demeter, Koios, Iagon Insight, Nexus, Ogmios | Remote: the service evaluates against its ledger state |
 | YaciDevkit | Remote, through Yaci Store; needs DevKit started with Ogmios enabled |
 | UTxO RPC | Remote `EvalTx`, falling back to local evaluation when the server cannot evaluate |
 | `CardanoCliChainContext`, `NodeSocketChainContext` | Local: inputs are resolved from the node, then run through the UPLC CEK machine in-process |
@@ -309,8 +316,11 @@ let all  = try await context.govActionsAll()
 What `govActionsAll()` covers depends on the backend. Contexts that read the node's ledger
 state (`cardano-cli`, NodeSocket, Ogmios) return the proposals in the current governance
 state in one query — the analogue of `cardano-cli query gov-state | jq .proposals`.
-BlockFrost and Koios return every proposal they have indexed, concluded ones included, and
-make further requests per proposal to fetch the votes.
+BlockFrost, Koios and Nexus return every proposal they have indexed, concluded ones
+included, and make further requests per proposal to fetch the votes. Nexus reports a concluded
+action's status but not the epoch it reached it, so its ``GovActionVotes`` carry the status in
+``GovActionVotes/reportedStatus``, which ``GovActionVotes/status`` falls back to. Iagon Insight
+throws ``CardanoChainError/notImplemented(_:)``, because it has no votes route per action.
 
 ### Stake Distributions
 
@@ -322,11 +332,12 @@ let drepStake = try await context.drepStakeDistribution()
 let spoStake  = try await context.spoStakeDistribution()
 ```
 
-Both come from the node's ledger state, so only `CardanoCliChainContext` and
-`NodeSocketChainContext` answer both. ``YaciDevkitChainContext`` answers the DRep distribution
-only; BlockFrost, Koios and Ogmios throw ``CardanoChainError/notImplemented(_:)`` for both;
-Kupo and UTxO RPC pass them to the context they wrap; and OfflineTransfer serves the entries
-saved in the transfer file.
+`CardanoCliChainContext` and `NodeSocketChainContext` answer both from the node's ledger
+state. ``NexusChainContext`` answers both from its DRep and pool lists, without retired DReps
+or the always-abstain and always-no-confidence entries. ``YaciDevkitChainContext`` answers the
+DRep distribution only. BlockFrost, Demeter, Koios, Iagon Insight and Ogmios throw
+``CardanoChainError/notImplemented(_:)`` for both. Kupo and UTxO RPC pass them to the context
+they wrap, and OfflineTransfer serves the entries saved in the transfer file.
 
 ### Constitutional Committee State
 
@@ -375,17 +386,19 @@ unwrapped, so keep the final `catch`.
 
 ## Network Support
 
-| Network | BlockFrost | Koios | Ogmios | Kupo | UTxO RPC | CardanoCLI | NodeSocket | YaciDevkit | OfflineTransfer |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| mainnet      | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
-| preprod      | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
-| preview      | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
-| guildnet     |   | ✓ | ✓ | ✓ | ✓ | ✓ | ✓¹ |   | ✓ |
-| sanchonet    |   | ✓ | ✓ | ✓ | ✓ | ✓ | ✓¹ |   | ✓ |
-| local devnet |   |   | ✓ | ✓ | ✓ | ✓ | ✓¹ | ✓ | ✓ |
+| Network | BlockFrost | Demeter | Koios | Iagon Insight | Nexus | Ogmios | Kupo | UTxO RPC | CardanoCLI | NodeSocket | YaciDevkit | OfflineTransfer |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| mainnet      | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
+| preprod      | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
+| preview      | ✓ | ✓ | ✓ |   | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |   | ✓ |
+| guildnet     |   |   | ✓ |   |   | ✓ | ✓ | ✓ | ✓ | ✓¹ |   | ✓ |
+| sanchonet    |   |   | ✓ |   |   | ✓ | ✓ | ✓ | ✓ | ✓¹ |   | ✓ |
+| local devnet |   |   |   |   |   | ✓ | ✓ | ✓ | ✓ | ✓¹ | ✓ | ✓ |
 
-- BlockFrost and Koios throw ``CardanoChainError/unsupportedNetwork(_:)`` from their
-  initialisers for any other network.
+- BlockFrost, Demeter, Koios, Iagon Insight and Nexus throw
+  ``CardanoChainError/unsupportedNetwork(_:)`` from their initialisers for any other network.
+- Demeter and Nexus keys each serve one network. One Iagon Insight key serves both of its
+  networks.
 - Ogmios, Kupo, UTxO RPC and `cardano-cli` work with whatever network the server or node
   behind them follows; the `network` you pass sets ``ChainContext/networkId`` (and, for
   `cardano-cli`, its `--testnet-magic`).
@@ -434,6 +447,7 @@ unwrapped, so keep the final `catch`.
 
 ### Chain Context Guides
 
+- <doc:Choosing-a-Hosted-API>
 - <doc:Using-BlockFrost>
 - <doc:Using-Blockfrost-Compatible>
 - <doc:Using-IagonInsight>
