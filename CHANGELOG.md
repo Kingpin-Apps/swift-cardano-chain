@@ -1,3 +1,9 @@
+## 0.19.0 (2026-12-08)
+
+### Feat
+
+- serve preview through Iagon Insight
+
 ## 0.18.0 (2026-12-08)
 
 ### Feat
