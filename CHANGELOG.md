@@ -1,3 +1,9 @@
+## 0.19.1 (2026-12-09)
+
+### Fix
+
+- empty UTxO list for addresses Blockfrost has never seen
+
 ## 0.19.0 (2026-12-08)
 
 ### Feat
