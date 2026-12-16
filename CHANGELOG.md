@@ -1,3 +1,9 @@
+## 0.19.2 (2026-12-16)
+
+### Fix
+
+- empty stake info for stake addresses Blockfrost has never seen
+
 ## 0.19.1 (2026-12-09)
 
 ### Fix
