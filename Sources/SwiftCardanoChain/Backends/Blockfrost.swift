@@ -833,6 +833,9 @@ public actor BlockFrostChainContext: ChainContext {
             )
         )
 
+        // Blockfrost answers 404 for a stake address no certificate or transaction has touched:
+        // it isn't registered and holds nothing, which Koios and Ogmios report as no entries.
+        if case .notFound = rewardsState { return [] }
         do {
             let stakeInfo = try rewardsState.ok.body.json
             return [
@@ -854,7 +857,7 @@ public actor BlockFrostChainContext: ChainContext {
             ]
         } catch {
             throw CardanoChainError.blockfrostError(
-                "Failed to get getAccountsStakeAddressRewards: \(rewardsState)")
+                "Failed to get stake address info: \(rewardsState)")
         }
     }
 

@@ -598,3 +598,49 @@ struct BlockfrostUnusedAddressTests {
         }
     }
 }
+
+// MARK: - Stake addresses never registered
+
+/// Answers the stake-account route with `status`; everything else goes to `MockTransport`.
+private struct StakeAccountStatusTransport: ClientTransport {
+    let status: HTTPResponse.Status
+
+    func send(
+        _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String
+    ) async throws -> (HTTPResponse, HTTPBody?) {
+        guard operationID == "get/accounts/{stake_address}" else {
+            return try await MockTransport().send(request, body: body, baseURL: baseURL, operationID: operationID)
+        }
+        let headers: HTTPFields = [.contentType: "application/json"]
+        let error = #"{"status_code":\#(status.code),"error":"Not Found","message":"The requested component has not been found."}"#
+        return (HTTPResponse(status: status, headerFields: headers), .init(error))
+    }
+}
+
+@Suite("Blockfrost unregistered stake addresses")
+struct BlockfrostUnregisteredStakeTests {
+    private func context(_ status: HTTPResponse.Status) async throws -> BlockFrostChainContext {
+        try await BlockFrostChainContext(
+            projectId: "fake-project-id",
+            network: .preview,
+            client: Client(
+                serverURL: URL(string: "https://cardano-preview.blockfrost.io/api/v0")!,
+                transport: StakeAccountStatusTransport(status: status)
+            )
+        )
+    }
+
+    @Test("stakeAddressInfo(address:) is empty for a stake address Blockfrost has never seen (404)")
+    func notFoundIsEmpty() async throws {
+        let info = try await context(.notFound).stakeAddressInfo(address: try Address(from: .string(try stakeAddress(1))))
+        #expect(info.isEmpty)
+    }
+
+    @Test("stakeAddressInfo(address:) still throws on other errors", arguments: [400, 403, 500])
+    func otherErrorsThrow(code: Int) async throws {
+        let chain = try await context(.init(code: code))
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await chain.stakeAddressInfo(address: try Address(from: .string(try stakeAddress(1))))
+        }
+    }
+}
