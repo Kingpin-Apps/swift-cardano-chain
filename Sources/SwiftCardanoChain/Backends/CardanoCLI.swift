@@ -350,18 +350,50 @@ public actor CardanoCliChainContext: ChainContext {
             }
             return try LedgerValues.hexBytes(hex, "cardano-cli \(name) cborHex")
         }
+        func plutus(_ name: String) throws -> Data { plutusScriptBytes(try cbor(name)) }
         switch scriptType {
-        case "PlutusScriptV1": return .plutusV1Script(PlutusV1Script(data: try cbor("PlutusScriptV1")))
-        case "PlutusScriptV2": return .plutusV2Script(PlutusV2Script(data: try cbor("PlutusScriptV2")))
-        case "PlutusScriptV3": return .plutusV3Script(PlutusV3Script(data: try cbor("PlutusScriptV3")))
-        default:
-            // A native script in cardano-cli's JSON form.
+        case "PlutusScriptV1": return .plutusV1Script(PlutusV1Script(data: try plutus("PlutusScriptV1")))
+        case "PlutusScriptV2": return .plutusV2Script(PlutusV2Script(data: try plutus("PlutusScriptV2")))
+        case "PlutusScriptV3": return .plutusV3Script(PlutusV3Script(data: try plutus("PlutusScriptV3")))
+        case "SimpleScript", "SimpleScriptV1", "SimpleScriptV2":
             do {
-                return .nativeScript(try JSONDecoder().decode(NativeScript.self, from: JSONEncoder().encode(script)))
+                return .nativeScript(try NativeScript.fromCBOR(data: try cbor(scriptType)))
             } catch {
                 throw CardanoChainError.valueError("Invalid native reference script: \(error)")
             }
+        case "sig", "all", "any", "atLeast", "after", "before":
+            // A native script written out as its clauses.
+            do {
+                return .nativeScript(
+                    try NativeScript.fromJSON(String(decoding: JSONEncoder().encode(script), as: UTF8.self)))
+            } catch {
+                throw CardanoChainError.valueError("Invalid native reference script: \(error)")
+            }
+        default:
+            throw CardanoChainError.valueError("Unsupported reference script type \(scriptType)")
         }
+    }
+
+    /// The Plutus script a reference script's `cborHex` holds: one CBOR byte string around
+    /// the program, the form its hash is taken over.
+    ///
+    /// cardano-cli 8 wraps the script in one more byte string and cardano-cli 11 does not,
+    /// so the extra one is taken off only when it is there.
+    static func plutusScriptBytes(_ cbor: Data) -> Data {
+        guard let inner = byteString(cbor), byteString(inner) != nil else { return cbor }
+        return inner
+    }
+
+    /// What the CBOR byte string `data` holds, or `nil` when `data` is not exactly one.
+    private static func byteString(_ data: Data) -> Data? {
+        let bytes = [UInt8](data)
+        guard let first = bytes.first, first >> 5 == 2 else { return nil }
+        let info = Int(first & 0x1f)
+        let lengthBytes = info < 24 ? 0 : [24: 1, 25: 2, 26: 4][info] ?? -1
+        guard lengthBytes >= 0, bytes.count > lengthBytes else { return nil }
+        let length = lengthBytes == 0 ? info : bytes[1...lengthBytes].reduce(0) { $0 << 8 | Int($1) }
+        guard bytes.count - 1 - lengthBytes == length else { return nil }
+        return Data(bytes[(1 + lengthBytes)...])
     }
 
     // MARK: - ChainContext Protocol Methods
