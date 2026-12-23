@@ -1,3 +1,13 @@
+## 0.19.3 (2026-12-23)
+
+### Fix
+
+- look up Byron outputs on Iagon
+- keep the reference script when looking up one UTxO on Iagon
+- evaluate on Demeter and read many reference scripts within its rate limit
+- page Koios lists and leave out retired pools
+- read native and double-wrapped reference scripts from cardano-cli
+
 ## 0.19.2 (2026-12-16)
 
 ### Fix
