@@ -1,6 +1,7 @@
 import BigInt
 import Foundation
 import OpenAPIRuntime
+import OpenAPIURLSession
 import SwiftBlockfrostAPI
 import SwiftCardanoCore
 import SwiftCardanoNetwork
@@ -60,6 +61,7 @@ public actor BlockFrostChainContext: ChainContext {
     private var _protocolParametersEpoch: Int?
     private var _protocolParametersFetch: Task<ProtocolParameters, Error>?
     private let _network: SwiftCardanoCore.Network
+    private let referenceScripts = ReferenceScripts()
 
     /// Rows requested per page from Blockfrost's paged list endpoints, the most it serves.
     static let pageSize = 100
@@ -247,13 +249,28 @@ public actor BlockFrostChainContext: ChainContext {
             )
         }
 
-        self.api = try Blockfrost(
+        var api = try Blockfrost(
             network: blockfrostNetwork,
             projectId: projectId,
             basePath: basePath,
             environmentVariable: environmentVariable,
             client: client
         )
+        if client == nil {
+            // The same client, able to wait out the provider's rate limit.
+            let serverURL = try basePath.flatMap { URL(string: $0) } ?? blockfrostNetwork.url()
+            api = try Blockfrost(
+                network: blockfrostNetwork,
+                projectId: api.projectId,
+                basePath: basePath,
+                client: Client(
+                    serverURL: serverURL,
+                    transport: URLSessionTransport(),
+                    middlewares: [RateLimitMiddleware(), HeaderMiddleware(name: .projectId, value: api.projectId)]
+                )
+            )
+        }
+        self.api = api
 
         // Initialize epoch info
         do {
@@ -449,6 +466,12 @@ public actor BlockFrostChainContext: ChainContext {
         }
     }
 
+    /// The reference scripts of `hashes`. A UTxO that references a script carries it:
+    /// one that cannot be fetched is an error, not a UTxO without a script.
+    private func getScripts(_ hashes: [String]) async throws -> [String: ScriptType] {
+        try await referenceScripts.read(hashes) { try await self.getScript(scriptHash: $0) }
+    }
+
     private func getScript(scriptHash: String) async throws -> ScriptType {
         do {
             let scriptInfo = try await api.client.getScriptsScriptHash(
@@ -570,6 +593,11 @@ public actor BlockFrostChainContext: ChainContext {
     /// - Returns: A list of `UTxO`s. Empty for an address that has never been on chain
     ///   (Blockfrost answers 404 for those).
     public func utxos(address: Address) async throws -> [UTxO] {
+        // An address with many outputs or reference scripts takes many requests.
+        try await RateLimitMiddleware.waiting { try await readUTxOs(address: address) }
+    }
+
+    private func readUTxOs(address: Address) async throws -> [UTxO] {
         let bech32 = try address.toBech32()
         let results = try await allPages("Blockfrost UTxOs of \(bech32)") { count, page in
             let addressUtxos = try await api.client.getAddressesAddressUtxos(
@@ -592,6 +620,7 @@ public actor BlockFrostChainContext: ChainContext {
 
         do {
             var utxos: [UTxO] = []
+            let scripts = try await getScripts(results.compactMap(\.referenceScriptHash))
 
             for result in results {
                 let txIn = TransactionInput(
@@ -641,9 +670,7 @@ public actor BlockFrostChainContext: ChainContext {
                 //                }
 
                 if let referenceScriptHash = result.referenceScriptHash {
-                    // A UTxO that references a script carries it: one that cannot be
-                    // fetched is an error, not a UTxO without a script.
-                    script = try await self.getScript(scriptHash: referenceScriptHash)
+                    script = try LedgerValues.required(scripts[referenceScriptHash], "Blockfrost reference script")
                 }
 
                 let address = try Address(from: .string(result.address))
@@ -730,7 +757,7 @@ public actor BlockFrostChainContext: ChainContext {
             }
 
             if let referenceScriptHash = result.referenceScriptHash {
-                script = try await self.getScript(scriptHash: referenceScriptHash)
+                script = try await getScripts([referenceScriptHash])[referenceScriptHash]
             }
 
             let address = try Address(from: .string(result.address))
@@ -782,7 +809,9 @@ public actor BlockFrostChainContext: ChainContext {
         let result = try await api.client.postUtilsTxsEvaluate(
             Operations.PostUtilsTxsEvaluate.Input(
                 body: Operations.PostUtilsTxsEvaluate.Input.Body
-                    .applicationCbor(HTTPBody(cbor))
+                    // Text, not raw bytes: the API takes base16 or base64 here, and only
+                    // blockfrost.io itself also accepts the bytes.
+                    .applicationCbor(HTTPBody(cbor.toHex))
             )
         )
 
