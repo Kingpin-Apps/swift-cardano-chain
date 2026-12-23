@@ -81,9 +81,10 @@ For those, use ``NexusChainContext`` or a node-backed context. See <doc:Choosing
   that proposed it. The list gives no epoch the action was proposed in, so
   ``GovActionInfo/proposedIn`` is `nil`. The ratified, enacted, dropped and expired epochs are
   filled.
-- ``ChainContext/utxo(input:)`` takes at least three requests. Iagon reports spending only in an
+- ``ChainContext/utxo(input:)`` takes at least four requests. Iagon reports spending only in an
   address's output history, so the context reads the transaction's outputs, then the
-  transaction's slot, then that address's outputs from that slot on.
+  transaction's slot, then that address's outputs from that slot on. It also reads the
+  transaction's CBOR, because the outputs route leaves out reference scripts.
 - Iagon's DRep route gives the anchor URL but not its hash, so ``DRepInfo/anchor`` is `nil`.
 - Ratios such as execution prices arrive as JSON numbers. They are turned into exact
   fractions from their shortest decimal text, so `0.0000721` becomes `721/10000000`.

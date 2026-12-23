@@ -43,7 +43,7 @@ private enum IagonFixture {
     static let tx = MockRoute.json("""
         {"success":true,"data":{"hash":"\(txHash)","slot_no":205123390}}
         """)
-    static func outputs(spentBy: String?) -> MockRoute {
+    static func outputs(spentBy: String?, of txHash: String = txHash) -> MockRoute {
         .json("""
             {"success":true,"data":[{"tx_hash":"\(txHash)","output_index":1,"address":"\(address)",
               "value":{"lovelace":2000000},"spent_by":\(spentBy.map { #"{"tx_hash":"\#($0)","slot_no":205123600}"# } ?? "null")}],
@@ -184,23 +184,72 @@ struct IagonInsightTests {
         #expect(log.first(SwiftIagonInsightAPI.Operations.GetUtxosAddressAddress.id)?.query("cbor") == "true")
     }
 
+    /// A transaction with an output at index 1 that holds `script`, and the routes that serve it.
+    private func transaction(
+        script: ScriptType? = nil, asCollateralReturn: Bool = false
+    ) throws -> (input: TransactionInput, routes: [String: MockRoute]) {
+        let address = try Address(from: .string(IagonFixture.address))
+        let plain = TransactionOutput(address: address, amount: Value(coin: 1_000_000))
+        let held = TransactionOutput(address: address, amount: Value(coin: 2_000_000), script: script)
+        let spent = TransactionInput(
+            transactionId: try TransactionId(from: .string(IagonFixture.txHash)), index: 0)
+        let body = TransactionBody(
+            inputs: .list([spent]), outputs: asCollateralReturn ? [plain] : [plain, held], fee: 200_000,
+            collateralReturn: asCollateralReturn ? held : nil)
+        // Read back as the provider's bytes are, so the id is taken over those bytes.
+        let cbor = try Transaction(
+            transactionBody: body, transactionWitnessSet: TransactionWitnessSet()).toCBORData()
+        let id = try Transaction.fromCBOR(data: cbor).transactionBody.id
+        return (TransactionInput(transactionId: id, index: 1), [
+            SwiftIagonInsightAPI.Operations.GetTxsTxHashCbor.id: .json(
+                #"{"success":true,"data":{"tx_hash":"\#(id.payload.toHex)","cbor":"\#(cbor.toHex)"}}"#),
+            SwiftIagonInsightAPI.Operations.GetOutputsAddressAddress.id: IagonFixture.outputs(
+                spentBy: nil, of: id.payload.toHex),
+        ])
+    }
+
     @Test("utxo(input:) reads spending from the address's output history")
     func utxoByInput() async throws {
-        let input = TransactionInput(
-            transactionId: try TransactionId(from: .string(IagonFixture.txHash)), index: 1)
-        let (unspent, log) = try await context()
+        let (input, routes) = try transaction()
+        let (unspent, log) = try await context(routes)
         let found = try #require(try await unspent.utxo(input: input))
         #expect(found.isSpent == false)
         #expect(found.0.output.amount.coin == 2_000_000)
+        #expect(found.0.output.script == nil)
         #expect(log.first(SwiftIagonInsightAPI.Operations.GetOutputsAddressAddress.id)?.query("fromSlot") == "205123390")
 
-        let (spent, _) = try await context([
-            SwiftIagonInsightAPI.Operations.GetOutputsAddressAddress.id: IagonFixture.outputs(spentBy: IagonFixture.txHash)
-        ])
+        let (spent, _) = try await context(routes.merging([
+            SwiftIagonInsightAPI.Operations.GetOutputsAddressAddress.id: IagonFixture.outputs(
+                spentBy: IagonFixture.txHash, of: input.transactionId.payload.toHex)
+        ]) { $1 })
         #expect(try await spent.utxo(input: input)?.isSpent == true)
 
         let missing = TransactionInput(transactionId: input.transactionId, index: 7)
         #expect(try await unspent.utxo(input: missing) == nil)
+    }
+
+    @Test("utxo(input:) reads the reference script, which its route leaves out, from the transaction", arguments: [false, true])
+    func utxoByInputWithScript(asCollateralReturn: Bool) async throws {
+        let scripts: [ScriptType] = [
+            .plutusV3Script(PlutusV3Script(data: Data(hex: "450101002499"))),
+            .nativeScript(.scriptPubkey(ScriptPubkey(
+                keyHash: VerificationKeyHash(payload: Data(repeating: 7, count: 28))))),
+        ]
+        for script in scripts {
+            let (input, routes) = try transaction(script: script, asCollateralReturn: asCollateralReturn)
+            let (context, _) = try await context(routes)
+            let found = try #require(try await context.utxo(input: input)?.0.output.script)
+            #expect(try scriptHash(script: found) == scriptHash(script: script))
+        }
+    }
+
+    @Test("utxo(input:) throws when the transaction sent is another one")
+    func utxoByInputWrongTransaction() async throws {
+        let (_, routes) = try transaction()
+        let other = TransactionInput(
+            transactionId: try TransactionId(from: .string(IagonFixture.txHash)), index: 1)
+        let (context, _) = try await context(routes)
+        await #expect(throws: CardanoChainError.self) { _ = try await context.utxo(input: other) }
     }
 
     @Test("Stake account")

@@ -1,6 +1,7 @@
 import BigInt
 import Foundation
 import OpenAPIRuntime
+import OpenAPIURLSession
 import SwiftCardanoCore
 import SwiftCardanoNetwork
 import SwiftIagonInsightAPI
@@ -28,6 +29,7 @@ public actor IagonInsightChainContext: ChainContext {
     /// The generated Iagon Insight client.
     public let api: IagonInsight
     private let network: SwiftCardanoCore.Network
+    private let referenceScripts = ReferenceScripts()
 
     /// Rows asked for per page of a list.
     static let pageSize = 100
@@ -70,7 +72,17 @@ public actor IagonInsightChainContext: ChainContext {
         let iagonNetwork = try Self.iagonNetwork(network)
         let key = try resolveProviderKey(apiKey, environmentVariable: environmentVariable, provider: "Iagon Insight")
         self.network = network
-        self.api = try IagonInsight(network: iagonNetwork, apiKey: key, environmentVariable: nil, client: client)
+        self.api = try IagonInsight(
+            network: iagonNetwork, apiKey: key, environmentVariable: nil,
+            client: client ?? SwiftIagonInsightAPI.Client(
+                serverURL: try iagonNetwork.url(),
+                transport: URLSessionTransport(),
+                middlewares: [
+                    RateLimitMiddleware(),
+                    HeaderMiddleware(name: .init("Authorization")!, value: "Bearer \(key)"),
+                ]
+            )
+        )
     }
 
     // MARK: - Helpers
@@ -317,7 +329,7 @@ public actor IagonInsightChainContext: ChainContext {
 
         var script: ScriptType?
         if let scriptHash = o.scriptHash {
-            script = try await self.script(hash: scriptHash)
+            script = try await referenceScripts.read([scriptHash]) { try await self.script(hash: $0) }[scriptHash]
         }
 
         return UTxO(
@@ -372,6 +384,11 @@ public actor IagonInsightChainContext: ChainContext {
     }
 
     public func utxos(address: Address) async throws -> [UTxO] {
+        // An address with many outputs or reference scripts takes many requests.
+        try await RateLimitMiddleware.waiting { try await readUTxOs(address: address) }
+    }
+
+    private func readUTxOs(address: Address) async throws -> [UTxO] {
         let bech32 = try address.toBech32()
         let rows = try await allPages("UTxOs of \(bech32)") { limit, offset in
             let response = try await api.client.getUtxosAddressAddress(
@@ -380,6 +397,8 @@ public actor IagonInsightChainContext: ChainContext {
             let body = try ok.body.json
             return (body.data ?? [], body.pagination?.hasMore)
         }
+        // Read together here; building each UTxO below then finds its script already kept.
+        _ = try await referenceScripts.read(rows.compactMap(\.scriptHash)) { try await self.script(hash: $0) }
         var utxos: [UTxO] = []
         for row in rows {
             utxos.append(try await utxo(Output(
@@ -412,14 +431,40 @@ public actor IagonInsightChainContext: ChainContext {
             return nil
         }
         let address = try LedgerValues.required(row.address, "Iagon output address")
-        let utxo = try await utxo(Output(
+        var utxo = try await utxo(Output(
             txHash: txHash, index: index, address: address,
             lovelace: row.value?.lovelace,
             assets: row.value?.assets?.additionalProperties ?? [:],
             datumHash: row.datumHash, datumType: row.datumType,
             inlineDatum: row.inlineDatum, scriptHash: row.scriptHash
         ))
+        if utxo.output.script == nil {
+            // Unlike an address's UTxOs, this route says nothing about reference scripts,
+            // so the script is read from the transaction itself.
+            utxo.output.script = try await scriptInTransaction(input)
+        }
         return (utxo, try await isSpent(txHash: txHash, index: index, address: address))
+    }
+
+    /// The reference script the output `input` names carries in its transaction's CBOR.
+    private func scriptInTransaction(_ input: TransactionInput) async throws -> ScriptType? {
+        let what = "Iagon transaction \(input.transactionId)"
+        let cbor = try await transactionCBOR(hash: input.transactionId)
+        let body: TransactionBody
+        do {
+            body = try Transaction.fromCBOR(data: cbor).transactionBody
+        } catch {
+            throw CardanoChainError.valueError("\(what) does not decode: \(error)")
+        }
+        guard try body.id.payload == input.transactionId.payload else {
+            throw CardanoChainError.valueError("\(what): the transaction sent has another hash")
+        }
+        let index = Int(input.index)
+        // A failed transaction's collateral return comes after its regular outputs.
+        guard let output = index < body.outputs.count ? body.outputs[index] : body.collateralReturn else {
+            throw CardanoChainError.valueError("\(what) has no output \(index)")
+        }
+        return output.script
     }
 
     private func isSpent(txHash: String, index: Int, address: String) async throws -> Bool {
