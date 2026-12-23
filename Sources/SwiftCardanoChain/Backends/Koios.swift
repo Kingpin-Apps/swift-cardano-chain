@@ -1,6 +1,7 @@
 import BigInt
 import Foundation
 import OpenAPIRuntime
+import OpenAPIURLSession
 import SwiftCardanoCore
 import SwiftCardanoNetwork
 import SwiftKoios
@@ -67,6 +68,50 @@ public actor KoiosChainContext: ChainContext {
     private var _protocolParametersEpoch: Int?
     private var _protocolParametersFetch: Task<ProtocolParameters, Error>?
     private let _network: SwiftCardanoCore.Network
+
+    /// Rows asked for per request, the most Koios serves.
+    static let pageSize = 1000
+
+    /// The most pages a list is read for. A longer list throws rather than coming back incomplete.
+    private(set) var maxPages = 1000
+
+    /// Sets ``maxPages``; for tests.
+    func setMaxPages(_ pages: Int) { maxPages = pages }
+
+    /// Every row of a Koios list, read `pageSize` at a time.
+    ///
+    /// - Parameters:
+    ///   - what: What the list is, for errors.
+    ///   - order: The columns that put the rows in one fixed order. Koios refuses a column
+    ///     that the request selects others without.
+    ///   - next: The parameters that ask for the rows after `last`, the `count`th.
+    ///     Defaults to an offset.
+    ///   - fetch: Sends the request.
+    private func allRows<Row: Equatable>(
+        _ what: String,
+        order: String,
+        next: (_ count: Int, _ last: Row) throws -> (name: String, value: String) = { count, _ in ("offset", "\(count)") },
+        _ fetch: () async throws -> [Row]
+    ) async throws -> [Row] {
+        var rows: [Row] = []
+        var pageStart: Row?
+        for _ in 0..<max(maxPages, 1) {
+            var parameters = [(name: "order", value: order), (name: "limit", value: "\(Self.pageSize)")]
+            if let last = rows.last { parameters.append(try next(rows.count, last)) }
+            let page = try await KoiosPagingMiddleware.$parameters.withValue(parameters) { try await fetch() }
+            if let first = page.first, first == pageStart {
+                throw CardanoChainError.koiosError(
+                    "\(what): the server sent the same page twice, so the list would be incomplete. "
+                        + "A client passed to KoiosChainContext needs KoiosPagingMiddleware.")
+            }
+            rows.append(contentsOf: page)
+            // A server that sends more than a page has no limit to page around.
+            if page.count != Self.pageSize { return rows }
+            pageStart = page.first
+        }
+        throw CardanoChainError.koiosError(
+            "\(what): more than \(maxPages) pages of \(Self.pageSize); refusing to return a partial list")
+    }
 
     nonisolated public var networkId: NetworkId {
         _network.networkId
@@ -259,13 +304,31 @@ public actor KoiosChainContext: ChainContext {
             )
         }
 
-        self.api = try Koios(
+        var api = try Koios(
             network: koiosNetwork,
             apiKey: apiKey,
             basePath: basePath,
             environmentVariable: environmentVariable,
             client: client
         )
+        if client == nil {
+            // The same client, with paging.
+            let serverURL = try basePath.flatMap { URL(string: $0) } ?? koiosNetwork.url()
+            api = try Koios(
+                network: koiosNetwork,
+                apiKey: api.apiKey,
+                basePath: basePath,
+                client: Client(
+                    serverURL: serverURL,
+                    transport: URLSessionTransport(),
+                    middlewares: [
+                        KoiosPagingMiddleware(),
+                        HeaderMiddleware(name: .init("Authorization")!, value: api.apiKey.map { "Bearer \($0)" } ?? ""),
+                    ]
+                )
+            )
+        }
+        self.api = api
 
         // Initialize epoch info
         self.epochInfo = try await fetchEpochInfoFromAPI()
@@ -484,17 +547,32 @@ public actor KoiosChainContext: ChainContext {
     /// - Parameter address: The address to get the `UTxO`s for.
     /// - Returns: A list of `UTxO`s.
     public func utxos(address: SwiftCardanoCore.Address) async throws -> [UTxO] {
-        let addressUtxos = try await api.client.addressUtxos(
-            Operations.AddressUtxos.Input(
-                // `_extended` is required for Koios to populate `asset_list` and
-                // the inline datum body; without it native tokens are omitted.
-                body: Components.RequestBodies.PaymentAddressesWithExtended
-                    .json(.init(_addresses: [address.toBech32()], _extended: true))
-            )
-        )
+        let bech32 = try address.toBech32()
 
         do {
-            let results = try addressUtxos.ok.body.json
+            // Koios ignores a `Range` or offset here, so each page continues from the last
+            // output. That also keeps outputs from being missed when others are spent meanwhile.
+            let results = try await allRows(
+                "Koios UTxOs of \(bech32)", order: "tx_hash,tx_index",
+                next: { _, last in
+                    let hash = try LedgerValues.hash(
+                        hex: LedgerValues.required(last.txHash, "Koios UTxO tx_hash"),
+                        as: TransactionId.self, "Koios UTxO tx_hash"
+                    ).payload.toHex
+                    let index = try LedgerValues.integer(
+                        LedgerValues.required(last.txIndex, "Koios UTxO tx_index"), as: UInt16.self, "Koios output index")
+                    return ("or", "(tx_hash.gt.\(hash),and(tx_hash.eq.\(hash),tx_index.gt.\(index)))")
+                }
+            ) {
+                try await api.client.addressUtxos(
+                    Operations.AddressUtxos.Input(
+                        // `_extended` is required for Koios to populate `asset_list` and
+                        // the inline datum body; without it native tokens are omitted.
+                        body: Components.RequestBodies.PaymentAddressesWithExtended
+                            .json(.init(_addresses: [bech32], _extended: true))
+                    )
+                ).ok.body.json
+            }
             var utxos: [UTxO] = []
 
             for result in results {
@@ -824,24 +902,18 @@ public actor KoiosChainContext: ChainContext {
 
     /// Get the list of stake pools
     ///
-    /// - Returns: List of stake pool IDs
+    /// - Returns: The IDs of the pools that are registered, including those due to retire.
+    ///   Koios lists retired pools too; they are left out.
     public func stakePools() async throws -> [PoolOperator] {
-        let response = try await api.client.poolList(
-            Operations.PoolList.Input(
-                query: .init(
-                    select: [
-                        "pool_bech32_id"
-                    ]
-                )
-            )
-        )
-
         do {
-            let poolList = try response.ok.body.json
-            let poolIds = try poolList.compactMap {
+            let poolList = try await allRows("Koios stake pools", order: "pool_id_bech32") {
+                try await api.client.poolList(
+                    Operations.PoolList.Input(query: .init(select: ["pool_id_bech32", "pool_status"]))
+                ).ok.body.json
+            }
+            return try poolList.filter { $0.poolStatus != .retired }.map {
                 try PoolOperator(from: LedgerValues.required($0.poolIdBech32, "Koios pool_id_bech32"))
             }
-            return poolIds
         } catch {
             throw CardanoChainError.koiosError("Failed to get stake pools: \(error)")
         }
@@ -856,18 +928,17 @@ public actor KoiosChainContext: ChainContext {
     public func assetAddresses(assetPolicy: String, assetName: String? = nil) async throws
         -> Components.Schemas.AssetAddresses
     {
-        let response = try await api.client.assetAddresses(
-            Operations.AssetAddresses.Input(
-                query: .init(
-                    _assetPolicy: assetPolicy,
-                    _assetName: assetName,
-                )
-            )
-        )
-
         do {
-            let assetAddresses = try response.ok.body.json
-            return assetAddresses
+            return try await allRows("Koios addresses of asset \(assetPolicy)", order: "payment_address") {
+                try await api.client.assetAddresses(
+                    Operations.AssetAddresses.Input(
+                        query: .init(
+                            _assetPolicy: assetPolicy,
+                            _assetName: assetName,
+                        )
+                    )
+                ).ok.body.json
+            }
         } catch {
             throw CardanoChainError.koiosError("Failed to get asset addresses: \(error)")
         }
@@ -1183,8 +1254,7 @@ public actor KoiosChainContext: ChainContext {
     public func govActionInfo(govActionID: GovActionID) async throws -> GovActionInfo {
         do {
             let proposalRef = try govActionID.id()
-            let response = try await api.client.proposalList()
-            let proposals = try response.ok.body.json
+            let proposals = try await allProposals()
             let txHash = govActionID.transactionID.payload.toHex.lowercased()
             let proposalIndex = Int(govActionID.govActionIndex)
 
@@ -1383,8 +1453,7 @@ public actor KoiosChainContext: ChainContext {
 
     public func govActionVotes(govActionID: GovActionID) async throws -> GovActionVotes {
         let proposalIdBech32 = try govActionID.id()
-        let proposalResponse = try await api.client.proposalList()
-        let proposals = try proposalResponse.ok.body.json
+        let proposals = try await allProposals()
 
         let txHashLower = govActionID.transactionID.payload.toHex.lowercased()
         let idx = Int(govActionID.govActionIndex)
@@ -1405,9 +1474,18 @@ public actor KoiosChainContext: ChainContext {
         )
     }
 
+    /// Every governance action Koios has, newest first as it lists them. A `select` must
+    /// include `block_time`, `proposal_tx_hash` and `proposal_index`, which order the rows.
+    private func allProposals(select: [String]? = nil) async throws -> [Components.Schemas.ProposalListPayload] {
+        try await allRows("Koios proposals", order: "block_time.desc,proposal_tx_hash,proposal_index") {
+            try await api.client.proposalList(
+                Operations.ProposalList.Input(query: .init(select: select))
+            ).ok.body.json
+        }
+    }
+
     public func govActionsAll() async throws -> [GovActionVotes] {
-        let response = try await api.client.proposalList()
-        let proposals = try response.ok.body.json
+        let proposals = try await allProposals()
 
         var results: [GovActionVotes] = []
         for proposal in proposals {
@@ -1433,17 +1511,12 @@ public actor KoiosChainContext: ChainContext {
     /// descriptions or anchor JSON) and is filtered here.
     public func openGovActions() async throws -> [OpenGovAction] {
         let epoch = try LedgerValues.integer(try await self.epoch(), as: UInt64.self, "current epoch")
-        let response = try await api.client.proposalList(
-            Operations.ProposalList.Input(
-                query: .init(select: [
-                    "proposal_tx_hash", "proposal_index", "proposal_type", "deposit", "proposed_epoch",
-                    "ratified_epoch", "enacted_epoch", "dropped_epoch", "expired_epoch", "expiration",
-                    "meta_url", "meta_hash",
-                ])
-            )
-        )
         do {
-            return try response.ok.body.json.compactMap { proposal in
+            return try await allProposals(select: [
+                "block_time", "proposal_tx_hash", "proposal_index", "proposal_type", "deposit", "proposed_epoch",
+                "ratified_epoch", "enacted_epoch", "dropped_epoch", "expired_epoch", "expiration",
+                "meta_url", "meta_hash",
+            ]).compactMap { proposal in
                 let txHash = try LedgerValues.required(proposal.proposalTxHash, "Koios proposal proposal_tx_hash")
                 let concluded = proposal.ratifiedEpoch != nil || proposal.enactedEpoch != nil
                     || proposal.droppedEpoch != nil || proposal.expiredEpoch != nil
@@ -1497,10 +1570,11 @@ public actor KoiosChainContext: ChainContext {
             url: proposal.metaUrl, hash: proposal.metaHash, "Koios proposal anchor")
 
         // Vote list for this proposal.
-        let votesResponse = try await api.client.proposalVotes(
-            .init(query: .init(_proposalId: proposalIdBech32))
-        )
-        let voteRows = try votesResponse.ok.body.json
+        let voteRows = try await allRows("Koios votes on \(proposalIdBech32)", order: "block_time.desc,voter_id") {
+            try await api.client.proposalVotes(
+                .init(query: .init(_proposalId: proposalIdBech32))
+            ).ok.body.json
+        }
 
         var committeeVotes: [SwiftCardanoNetwork.CommitteeVote] = []
         var dRepVotes: [SwiftCardanoNetwork.DRepVote] = []

@@ -175,6 +175,12 @@ let open     = try await context.openGovActions()
 - ``ChainContext/govActionsAll()`` returns every proposal Koios has indexed, concluded ones
   included, and makes further requests per proposal for the votes. Use
   ``ChainContext/openGovActions()`` for only the actions that can still be voted on.
+- Koios sends at most 1,000 rows per request. Address UTxOs, stake pools, asset holders and
+  governance lists are read page by page until they end. If you pass your own `client`, give
+  it ``KoiosPagingMiddleware``; without it, a list of 1,000 rows or more throws rather than
+  coming back cut short.
+- Koios's servers can briefly disagree on which pools have retired, so
+  ``ChainContext/stakePools()`` can differ by a few pools from one call to the next.
 
 ## Error Handling
 

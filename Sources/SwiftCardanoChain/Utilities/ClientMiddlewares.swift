@@ -1,0 +1,120 @@
+import Foundation
+import HTTPTypes
+import OpenAPIRuntime
+
+/// Sends a fixed header with every request, unless its value is empty.
+struct HeaderMiddleware: ClientMiddleware {
+    let name: HTTPField.Name
+    let value: String
+
+    func intercept(
+        _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String,
+        next: (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
+    ) async throws -> (HTTPResponse, HTTPBody?) {
+        var request = request
+        if !value.isEmpty { request.headerFields[name] = value }
+        return try await next(request, body, baseURL)
+    }
+}
+
+/// Waits and asks again while a provider answers 429, too many requests.
+///
+/// Only inside ``waiting(_:)``, which the reads that take many requests use. Any
+/// other request gets its 429 back at once.
+struct RateLimitMiddleware: ClientMiddleware {
+    /// The wait before each new attempt after a 429 that names no time.
+    static let delays: [Duration] = [1, 2, 4, 8, 16, 32, 60].map { .seconds($0) }
+    /// The longest wait taken from a provider's `Retry-After`.
+    static let longestWait: Duration = .seconds(120)
+
+    @TaskLocal private static var waits = false
+
+    /// Runs `operation` with its requests waiting out the provider's rate limit.
+    static func waiting<T>(
+        isolation: isolated (any Actor)? = #isolation, _ operation: () async throws -> T
+    ) async rethrows -> T {
+        try await $waits.withValue(true, operation: operation)
+    }
+
+    /// When the provider takes requests again. All requests share its limit, so all of them wait.
+    private actor Gate {
+        private var opens = ContinuousClock.now
+
+        func close(for wait: Duration) { opens = max(opens, .now + wait) }
+
+        func pass() async throws {
+            // Another request can put the time off while this one sleeps.
+            while opens > .now { try await Task.sleep(until: opens, clock: .continuous) }
+        }
+    }
+
+    private let gate = Gate()
+    private let delays: [Duration]
+
+    init(delays: [Duration] = Self.delays) {
+        self.delays = delays
+    }
+
+    func intercept(
+        _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String,
+        next: (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
+    ) async throws -> (HTTPResponse, HTTPBody?) {
+        // A body that can be read only once cannot be sent again.
+        guard Self.waits, body.map({ $0.iterationBehavior == .multiple }) ?? true else {
+            return try await next(request, body, baseURL)
+        }
+        for delay in delays {
+            try await gate.pass()
+            let (response, responseBody) = try await next(request, body, baseURL)
+            guard response.status.code == 429 else { return (response, responseBody) }
+            await gate.close(for: Self.retryAfter(response) ?? delay)
+        }
+        try await gate.pass()
+        return try await next(request, body, baseURL)
+    }
+
+    /// The wait a response's `Retry-After` asks for, in seconds or as an HTTP date.
+    static func retryAfter(_ response: HTTPResponse, now: Date = Date()) -> Duration? {
+        guard let name = HTTPField.Name("Retry-After"), let value = response.headerFields[name] else { return nil }
+        let seconds: Double
+        if let number = Double(value) {
+            seconds = number
+        } else {
+            let format = DateFormatter()
+            format.locale = Locale(identifier: "en_US_POSIX")
+            format.timeZone = TimeZone(identifier: "GMT")
+            format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+            guard let date = format.date(from: value) else { return nil }
+            seconds = date.timeIntervalSince(now)
+        }
+        guard seconds.isFinite, seconds > 0 else { return nil }
+        return seconds >= 120 ? longestWait : .seconds(seconds)
+    }
+}
+
+/// Adds PostgREST's paging parameters to the requests of a Koios client.
+///
+/// Koios answers with at most 1,000 rows and does not say when it left some out.
+/// Its API document has no paging parameters, so ``KoiosChainContext`` adds them here.
+///
+/// A client you pass to ``KoiosChainContext`` needs this middleware too. Without it
+/// a list of 1,000 rows or more throws, rather than coming back cut short.
+public struct KoiosPagingMiddleware: ClientMiddleware {
+    /// The parameters for the requests of the current task, already safe in a URL.
+    @TaskLocal static var parameters: [(name: String, value: String)] = []
+
+    public init() {}
+
+    public func intercept(
+        _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String,
+        next: (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
+    ) async throws -> (HTTPResponse, HTTPBody?) {
+        var request = request
+        if !Self.parameters.isEmpty {
+            let path = request.path ?? ""
+            let query = Self.parameters.map { "\($0.name)=\($0.value)" }.joined(separator: "&")
+            request.path = path + (path.contains("?") ? "&" : "?") + query
+        }
+        return try await next(request, body, baseURL)
+    }
+}
