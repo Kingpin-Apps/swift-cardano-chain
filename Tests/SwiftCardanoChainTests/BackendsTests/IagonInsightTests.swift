@@ -243,6 +243,18 @@ struct IagonInsightTests {
         }
     }
 
+    @Test("utxo(input:) finds no script on a Byron transaction, which has another layout")
+    func utxoByInputByron() async throws {
+        let cbor = "839f8200d8185824825820c8b94c298792ea5f6805abe7877e0dacc78acf88c71e24b8b27d159ba20fb75000ff9f8282d818584283581cdc6a2c8e1609988d17f9fe51dedbbc64bf7dfa1f0ccccc7d32c0bc71a101581e581c3054e511bd5acd7f957464414128eee0f7a4fe0cf00af42f96c189e6001ad9e34c5b1b00000011364229648282d818584283581c774f81cc4ab27da0372bba4fa99b2ed3d656809a4089669d1eea8551a101581e581c5174c877950fc252d71656e17f4d7b558f997cca988745ac13fe8b7b001a69faf8311a223998c0ffa0"
+        var (_, routes) = try transaction()
+        routes[SwiftIagonInsightAPI.Operations.GetTxsTxHashCbor.id] =
+            .json(#"{"success":true,"data":{"cbor":"\#(cbor)"}}"#)
+        let (input, _) = try transaction()
+        let (context, _) = try await context(routes)
+        let found = try #require(try await context.utxo(input: input))
+        #expect(found.0.output.script == nil)
+    }
+
     @Test("utxo(input:) throws when the transaction sent is another one")
     func utxoByInputWrongTransaction() async throws {
         let (_, routes) = try transaction()

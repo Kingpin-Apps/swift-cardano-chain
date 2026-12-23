@@ -450,6 +450,9 @@ public actor IagonInsightChainContext: ChainContext {
     private func scriptInTransaction(_ input: TransactionInput) async throws -> ScriptType? {
         let what = "Iagon transaction \(input.transactionId)"
         let cbor = try await transactionCBOR(hash: input.transactionId)
+        // A Byron transaction starts with its list of inputs (CBOR major type 4) where later
+        // ones start with a body map, and its outputs cannot carry a script.
+        if let first = cbor.dropFirst().first, first >> 5 == 4 { return nil }
         let body: TransactionBody
         do {
             body = try Transaction.fromCBOR(data: cbor).transactionBody
