@@ -140,6 +140,10 @@ public struct KupoChainContext: ChainContext {
         try await forward("genesisParameters()").genesisParameters()
     }
 
+    public func slotTimeline() async throws -> SlotTimeline? {
+        try await forward("slotTimeline()").slotTimeline()
+    }
+
     public func epoch() async throws -> Int {
         try await forward("epoch()").epoch()
     }

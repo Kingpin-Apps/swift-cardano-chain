@@ -193,17 +193,21 @@ public struct CommitteeStateInfo: Codable, Equatable, Sendable {
         public var hotCredential: CommitteeHotCredential?
         public var expiration: EpochNumber?
         public var status: CommitteeMemberStatus?
+        /// Whether the member has resigned, or `nil` when the source does not say.
+        public var isResigned: Bool?
 
         public init(
             coldCredential: CommitteeColdCredential,
             hotCredential: CommitteeHotCredential? = nil,
             expiration: EpochNumber? = nil,
-            status: CommitteeMemberStatus? = nil
+            status: CommitteeMemberStatus? = nil,
+            isResigned: Bool? = nil
         ) {
             self.coldCredential = coldCredential
             self.hotCredential = hotCredential
             self.expiration = expiration
             self.status = status
+            self.isResigned = isResigned
         }
     }
 

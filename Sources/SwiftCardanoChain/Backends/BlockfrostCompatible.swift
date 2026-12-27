@@ -22,6 +22,7 @@ public extension BlockfrostCompatibleChainContext {
 
     func protocolParameters() async throws -> ProtocolParameters { try await blockfrost.protocolParameters() }
     func genesisParameters() async throws -> GenesisParameters { try await blockfrost.genesisParameters() }
+    func slotTimeline() async throws -> SlotTimeline? { try await blockfrost.slotTimeline() }
     func epoch() async throws -> Int { try await blockfrost.epoch() }
     func era() async throws -> Era? { try await blockfrost.era() }
     func lastBlockSlot() async throws -> Int { try await blockfrost.lastBlockSlot() }

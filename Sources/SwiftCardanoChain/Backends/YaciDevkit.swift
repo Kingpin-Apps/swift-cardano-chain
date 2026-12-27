@@ -298,6 +298,17 @@ public actor YaciDevkitChainContext: ChainContext {
         return try await task.value
     }
 
+    /// The timeline of the DevKit's own chain, whose slots have all had the
+    /// length its Shelley genesis gives: it starts after the Byron era, whatever
+    /// its Byron genesis says.
+    public func slotTimeline() async throws -> SlotTimeline? {
+        let genesis = try await genesisParameters()
+        if let known = SlotTimeline.forChain(genesis: genesis) { return known }
+        guard let start = genesis.systemStart, let length = genesis.slotLength,
+              let milliseconds = Int64((length * 1000).description) else { return nil }
+        return try? SlotTimeline(systemStart: start, slotLengthMilliseconds: milliseconds)
+    }
+
     private func genesisFile(_ era: String) async throws -> Data {
         if let cached = _genesisFiles[era] { return cached }
         let data = try await admin.genesis(era: era)
@@ -2421,7 +2432,8 @@ public actor YaciDevkitChainContext: ChainContext {
                     coldCredential: member.credential,
                     hotCredential: try hotCredential(for: member.credential),
                     expiration: try member.expiration.map { try $0.checked("Yaci committee member expiration") },
-                    status: status
+                    status: status,
+                    isResigned: resigned.contains(member.credential)
                 ))
         }
 
@@ -2435,7 +2447,8 @@ public actor YaciDevkitChainContext: ChainContext {
                     coldCredential: cold,
                     hotCredential: try hotCredential(for: cold),
                     expiration: nil,
-                    status: resigned.contains(cold) ? .expired : .unrecognized
+                    status: resigned.contains(cold) ? .expired : .unrecognized,
+                    isResigned: resigned.contains(cold)
                 ))
         }
 
@@ -2561,7 +2574,8 @@ public actor YaciDevkitChainContext: ChainContext {
             coldCredential: cold,
             hotCredential: member.hotCredential,
             expiration: member.expiration,
-            status: member.status
+            status: member.status,
+            isResigned: member.isResigned
         )
     }
 
@@ -2581,7 +2595,8 @@ public actor YaciDevkitChainContext: ChainContext {
             coldCredential: member.coldCredential,
             hotCredential: hot,
             expiration: member.expiration,
-            status: member.status
+            status: member.status,
+            isResigned: member.isResigned
         )
     }
 }

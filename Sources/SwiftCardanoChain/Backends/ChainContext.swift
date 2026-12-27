@@ -34,6 +34,15 @@ public protocol ChainContext: Sendable, CustomStringConvertible, CustomDebugStri
     /// Get chain genesis parameters.
     func genesisParameters() async throws -> GenesisParameters
 
+    /// How to turn this chain's slots into POSIX time, which a Plutus script
+    /// needs to see a validity interval, or `nil` when the chain does not say
+    /// enough to be sure.
+    ///
+    /// Read from the genesis parameters by default. A context for a chain whose
+    /// genesis does not settle it, such as a private network that never had a
+    /// Byron era, can give its own.
+    func slotTimeline() async throws -> SlotTimeline?
+
     /// Current epoch number.
     func epoch() async throws -> Int
 

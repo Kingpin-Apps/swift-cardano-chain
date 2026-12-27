@@ -468,15 +468,30 @@ public actor NodeSocketChainContext: ChainContext {
 
         guard let rewards else { return [] }
 
+        // The query above leaves out the vote delegation. A node too old for
+        // the one that has it, or a failure of it, makes it unknown and not
+        // absent.
+        let voteDelegations = try? await withClient {
+            try await $0.queryFilteredVoteDelegatees([credential])
+        }
+
         return [
             StakeAddressInfo(
                 active: true,
                 address: bech32,
                 rewardAccountBalance: try rewards.lovelace.checked("node reward balance"),
                 stakeDelegation: delegation?.poolOperator,
-                voteDelegation: nil
+                voteDelegation: voteDelegations.flatMap {
+                    Self.voteDelegation(of: credential, in: $0)
+                },
+                isVoteDelegationKnown: voteDelegations != nil
             )
         ]
+    }
+
+    /// The DRep `credential` delegates its vote to, matched by kind and hash.
+    static func voteDelegation(of credential: StakeCredential, in delegatees: VoteDelegatees) -> DRep? {
+        delegatees.entries.first { $0.credential == credential }?.drep
     }
 
     // MARK: - ChainContext: Stake pools
@@ -679,7 +694,8 @@ public actor NodeSocketChainContext: ChainContext {
             coldCredential: cold,
             hotCredential: hotCredential,
             expiration: entry.state.termExpiry.map { EpochNumber($0) },
-            status: status
+            status: status,
+            isResigned: Self.hasResigned(entry.state.hotCredentialStatus)
         )
     }
 
@@ -713,7 +729,8 @@ public actor NodeSocketChainContext: ChainContext {
             coldCredential: entry.coldCredential,
             hotCredential: hotCredential,
             expiration: entry.state.termExpiry.map { EpochNumber($0) },
-            status: status
+            status: status,
+            isResigned: Self.hasResigned(entry.state.hotCredentialStatus)
         )
     }
 
@@ -749,6 +766,10 @@ public actor NodeSocketChainContext: ChainContext {
         return distr.entries
     }
 
+    static func hasResigned(_ status: HotCredentialStatus) -> Bool {
+        if case .resigned = status { true } else { false }
+    }
+
     public func committeeState() async throws -> CommitteeStateInfo {
         let state = try await withClient { try await $0.queryCommitteeMembersState(.all) }
 
@@ -772,7 +793,8 @@ public actor NodeSocketChainContext: ChainContext {
                 coldCredential: entry.coldCredential,
                 hotCredential: hot,
                 expiration: entry.state.termExpiry.map { EpochNumber($0) },
-                status: status
+                status: status,
+                isResigned: Self.hasResigned(entry.state.hotCredentialStatus)
             )
         }
 

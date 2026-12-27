@@ -1320,6 +1320,7 @@ public actor OgmiosChainContext: ChainContext {
             case .resigned, .none:
                 hotCredential = nil
         }
+        let isResigned = if case .resigned = member.delegate { true } else { false }
 
         let status: CommitteeMemberStatus
         switch member.status {
@@ -1335,7 +1336,8 @@ public actor OgmiosChainContext: ChainContext {
             coldCredential: cold,
             hotCredential: hotCredential,
             expiration: EpochNumber(expirationEpoch),
-            status: status
+            status: status,
+            isResigned: isResigned
         )
     }
 
@@ -1401,7 +1403,9 @@ public actor OgmiosChainContext: ChainContext {
             coldCredential: coldCredential,
             hotCredential: hot,
             expiration: EpochNumber(expirationEpoch),
-            status: status
+            status: status,
+            // Found by the hot credential it has authorized.
+            isResigned: false
         )
     }
 
@@ -1468,6 +1472,7 @@ public actor OgmiosChainContext: ChainContext {
             case .resigned, .none:
                 hot = nil
             }
+            let isResigned = if case .resigned = m.delegate { true } else { false }
 
             let status: CommitteeMemberStatus
             switch m.status {
@@ -1480,7 +1485,8 @@ public actor OgmiosChainContext: ChainContext {
                 coldCredential: cold,
                 hotCredential: hot,
                 expiration: m.mandate.map { $0.epoch },
-                status: status
+                status: status,
+                isResigned: isResigned
             )
         }
 

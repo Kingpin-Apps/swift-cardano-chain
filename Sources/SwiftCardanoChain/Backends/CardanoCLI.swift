@@ -1048,6 +1048,12 @@ public actor CardanoCliChainContext: ChainContext {
         }
     }
 
+    /// Whether a member has resigned (`hotCredsAuthStatus` tagged
+    /// `MemberResigned`), or `nil` when the entry does not say.
+    static func hasResigned(_ entry: [String: ChainJSON]) -> Bool? {
+        (entry["hotCredsAuthStatus"]?["tag"]?.string).map { $0 == "MemberResigned" }
+    }
+
     /// The hot credential a member has authorized (`hotCredsAuthStatus` tagged
     /// `MemberAuthorized`), or `nil` when it has none.
     static func authorizedHotCredential(_ entry: [String: ChainJSON]) throws -> CommitteeHotCredential? {
@@ -1101,16 +1107,13 @@ public actor CardanoCliChainContext: ChainContext {
             LedgerValues.integer(json: memberEntry["expiration"], "cardano-cli committee member expiration"),
             "cardano-cli committee member expiration")
 
-        guard let hotCred = try Self.authorizedHotCredential(memberEntry) else {
-            throw CardanoChainError.valueError(
-                "Failed to parse hot credential from committee member entry")
-        }
-
         return CommitteeMemberInfo(
             coldCredential: cold,
-            hotCredential: hotCred,
+            // None for a member that never authorized one, or resigned.
+            hotCredential: try Self.authorizedHotCredential(memberEntry),
             expiration: expiration,
-            status: Self.committeeStatus(memberEntry) ?? .unrecognized
+            status: Self.committeeStatus(memberEntry) ?? .unrecognized,
+            isResigned: Self.hasResigned(memberEntry)
         )
     }
 
@@ -1156,7 +1159,8 @@ public actor CardanoCliChainContext: ChainContext {
             coldCredential: try parseCommitteeColdKey(coldKey),
             hotCredential: hot,
             expiration: expiration,
-            status: Self.committeeStatus(memberEntry) ?? .unrecognized
+            status: Self.committeeStatus(memberEntry) ?? .unrecognized,
+            isResigned: Self.hasResigned(memberEntry)
         )
     }
 
@@ -1267,7 +1271,8 @@ public actor CardanoCliChainContext: ChainContext {
                 coldCredential: try parseCommitteeColdKey(coldKey),
                 hotCredential: hot,
                 expiration: try LedgerValues.integer(json: entry["expiration"], "cardano-cli committee member expiration"),
-                status: Self.committeeStatus(entry)
+                status: Self.committeeStatus(entry),
+                isResigned: Self.hasResigned(entry)
             ))
         }
 

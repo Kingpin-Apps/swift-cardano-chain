@@ -1326,23 +1326,18 @@ public actor KoiosChainContext: ChainContext {
                 )
             }
 
-            guard let hotHex = member.ccHotHex, let hotHasScript = member.ccHotHasScript else {
-                throw CardanoChainError.valueError(
-                    "Committee member does not have an authorized hot credential: \(cold)"
-                )
-            }
-
-            let hotCredential: CommitteeHotCredential
-            if hotHasScript {
+            // A member that never authorized a hot credential, or resigned, has none.
+            let hotCredential: CommitteeHotCredential?
+            if let hotHex = member.ccHotHex, let hotHasScript = member.ccHotHasScript {
                 hotCredential = CommitteeHotCredential(
-                    credential: .scriptHash(try LedgerValues.hash(hex: hotHex, as: ScriptHash.self, "Koios ScriptHash"))
+                    credential: hotHasScript
+                        ? .scriptHash(try LedgerValues.hash(
+                            hex: hotHex, as: ScriptHash.self, "Koios ScriptHash"))
+                        : .verificationKeyHash(try LedgerValues.hash(
+                            hex: hotHex, as: VerificationKeyHash.self, "Koios VerificationKeyHash"))
                 )
             } else {
-                hotCredential = CommitteeHotCredential(
-                    credential: .verificationKeyHash(
-                        try LedgerValues.hash(hex: hotHex, as: VerificationKeyHash.self, "Koios VerificationKeyHash")
-                    )
-                )
+                hotCredential = nil
             }
 
             let currentEpoch = try await epoch()
@@ -1360,7 +1355,8 @@ public actor KoiosChainContext: ChainContext {
                 coldCredential: cold,
                 hotCredential: hotCredential,
                 expiration: try expirationEpoch.checked("Koios committee expiration_epoch"),
-                status: status
+                status: status,
+                isResigned: member.status.map { $0 == .resigned }
             )
         } catch let error as CardanoChainError {
             throw error
@@ -1439,7 +1435,8 @@ public actor KoiosChainContext: ChainContext {
                 coldCredential: coldCredential,
                 hotCredential: hot,
                 expiration: try expirationEpoch.checked("Koios committee expiration_epoch"),
-                status: status
+                status: status,
+                isResigned: member.status.map { $0 == .resigned }
             )
         } catch let error as CardanoChainError {
             throw error
@@ -1667,7 +1664,8 @@ public actor KoiosChainContext: ChainContext {
                 coldCredential: cold,
                 hotCredential: hot,
                 expiration: expirationEpoch.map { EpochNumber($0) },
-                status: status
+                status: status,
+                isResigned: m.status.map { $0 == .resigned }
             )
         }
 

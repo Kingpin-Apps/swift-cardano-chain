@@ -1636,7 +1636,8 @@ public actor BlockFrostChainContext: ChainContext {
             coldCredential: coldCredential,
             hotCredential: hotCredential,
             expiration: try member.expirationEpoch.checked("Blockfrost committee member expiration_epoch"),
-            status: status
+            status: status,
+            isResigned: member.status == .resigned
         )
     }
 
@@ -1879,7 +1880,8 @@ public actor BlockFrostChainContext: ChainContext {
                 coldCredential: cold,
                 hotCredential: hot,
                 expiration: try m.expirationEpoch.checked("Blockfrost committee member expiration_epoch"),
-                status: status
+                status: status,
+                isResigned: m.status == .resigned
             )
         }
 
