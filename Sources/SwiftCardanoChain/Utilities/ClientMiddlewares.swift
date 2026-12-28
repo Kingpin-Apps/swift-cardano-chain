@@ -39,6 +39,16 @@ struct RateLimitMiddleware: ClientMiddleware {
     /// When the provider takes requests again. All requests share its limit, so all of them wait.
     private actor Gate {
         private var opens = ContinuousClock.now
+        private var patience = ContinuousClock.now
+
+        /// Whether a request has just run out of attempts. The ones after it are then sent
+        /// once each: a list of reads that goes on without the one that failed must not wait
+        /// the whole time again for every read.
+        var gaveUp: Bool { ContinuousClock.now < patience }
+
+        func answered(_ status: Int) {
+            patience = .now + (status == 429 ? RateLimitMiddleware.longestWait : .zero)
+        }
 
         func close(for wait: Duration) { opens = max(opens, .now + wait) }
 
@@ -65,12 +75,15 @@ struct RateLimitMiddleware: ClientMiddleware {
         }
         for delay in delays {
             try await gate.pass()
+            guard await !gate.gaveUp else { break }
             let (response, responseBody) = try await next(request, body, baseURL)
             guard response.status.code == 429 else { return (response, responseBody) }
             await gate.close(for: Self.retryAfter(response) ?? delay)
         }
         try await gate.pass()
-        return try await next(request, body, baseURL)
+        let last = try await next(request, body, baseURL)
+        await gate.answered(last.0.status.code)
+        return last
     }
 
     /// The wait a response's `Retry-After` asks for, in seconds or as an HTTP date.

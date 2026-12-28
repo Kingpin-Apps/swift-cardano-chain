@@ -384,15 +384,34 @@ public actor OgmiosChainContext: ChainContext {
     ///     print("Value: \(utxo.output.amount.coin) lovelace")
     /// }
     /// ```
+    ///
+    /// ## Native reference scripts
+    ///
+    /// Start Ogmios with `--include-script-cbor`: it then gives the bytes of a native
+    /// script, which its hash covers. Without the option Ogmios gives only the script's
+    /// clauses, and the script is written again from those in the ledger's usual encoding.
+    /// A script someone wrote in an unusual encoding then gets another hash, and nothing in
+    /// the reply shows it. A script whose clauses leave its encoding open is not guessed
+    /// at: the query throws ``IncompleteListError``, which holds the other outputs.
     public func utxos(address: SwiftCardanoCore.Address) async throws -> [SwiftCardanoCore.UTxO] {
-        let ogmiosAddress = SwiftOgmios.Address(try address.toBech32())
-        let response = try await client.ledgerStateQuery.utxo.result(
-            addresses: [ogmiosAddress]
-        )
+        let bech32 = try address.toBech32()
+        let response = try await OgmiosNativeScripts.utxo(
+            .addresses([SwiftOgmios.Address(bech32)]), from: client)
 
-        return try response.map { entry in
-            try convertUtxoEntry(entry)
+        var utxos: [SwiftCardanoCore.UTxO] = []
+        var unreadable: [UnreadableItem] = []
+        for entry in response {
+            do {
+                utxos.append(try convertUtxoEntry(entry))
+            } catch let error as UnreadableScript {
+                unreadable.append(UnreadableItem(
+                    id: "\(entry.transaction.id)#\(entry.index)", reason: error.description))
+            }
         }
+        guard unreadable.isEmpty else {
+            throw IncompleteListError(list: "Ogmios UTxOs of \(bech32)", readable: utxos, unreadable: unreadable)
+        }
+        return utxos
     }
 
     /// Get the UTxO for a specific transaction input.
@@ -407,17 +426,18 @@ public actor OgmiosChainContext: ChainContext {
             index: UInt64(input.index)
         )
 
-        let entries = try await client.ledgerStateQuery.utxo.result(
-            outputReferences: [outputRef]
-        )
+        let entries = try await OgmiosNativeScripts.utxo(.outputReferences([outputRef]), from: client)
 
         // Only an entry for the requested reference answers the request.
-        let utxos = try entries.map(convertUtxoEntry)
-        guard let utxo = utxos.first(where: { $0.input == input }) else {
-            return nil
+        for entry in entries
+        where entry.transaction.id.lowercased() == input.transactionId.payload.toHex && UInt64(entry.index) == UInt64(input.index) {
+            do {
+                return (try convertUtxoEntry(entry), false)
+            } catch let error as UnreadableScript {
+                throw CardanoChainError.valueError("Ogmios output \(entry.transaction.id)#\(entry.index): \(error)")
+            }
         }
-
-        return (utxo, false)
+        return nil
     }
 
     /// Submits a serialized transaction to the blockchain.
@@ -469,19 +489,14 @@ public actor OgmiosChainContext: ChainContext {
             params: evalParams
         )
 
-        var result: [String: SwiftCardanoCore.ExecutionUnits] = [:]
-
-        for evalResult in response {
-            let key = try LedgerValues.redeemerKey(
-                purpose: evalResult.validator.purpose.rawValue, index: evalResult.validator.index,
-                "Ogmios evaluation")
-            result[key] = SwiftCardanoCore.ExecutionUnits(
-                mem: try evalResult.budget.memory.checked("Ogmios evaluation \(key) memory"),
-                steps: try evalResult.budget.cpu.checked("Ogmios evaluation \(key) cpu")
-            )
-        }
-
-        return result
+        return try LedgerValues.completeEvaluation(
+            response.map { result in
+                let key = try LedgerValues.redeemerKey(
+                    purpose: result.validator.purpose.rawValue, index: result.validator.index, "Ogmios evaluation")
+                return (key, try LedgerValues.executionUnits(
+                    mem: result.budget.memory, steps: result.budget.cpu, "Ogmios evaluation \(key)"))
+            },
+            of: cbor, "Ogmios evaluation")
     }
 
     /// Gets stake address information for a given address.
@@ -712,7 +727,12 @@ public actor OgmiosChainContext: ChainContext {
         // Convert script
         var script: ScriptType? = nil
         if let ogmiosScript = entry.script {
-            script = try convertScript(ogmiosScript)
+            do {
+                script = try convertScript(ogmiosScript)
+            } catch {
+                // Ogmios does not name the script's hash.
+                throw UnreadableScript(hash: "(not given)", reason: "\(error)")
+            }
         }
 
         let address = try SwiftCardanoCore.Address(from: .string(entry.address.value))
@@ -731,11 +751,9 @@ public actor OgmiosChainContext: ChainContext {
     private func convertScript(_ script: SwiftOgmios.Script) throws -> ScriptType {
         switch script {
         case .native(let nativeScript):
-            // Ogmios's `json` is its own clause form, which core's NativeScript
-            // decoder does not read; the ledger bytes in `cbor` are exact.
+            // The ledger bytes in `cbor` are exact. Without them there are the clauses.
             guard let cbor = nativeScript.cbor else {
-                throw CardanoChainError.valueError(
-                    "Ogmios native script has no cbor; query Ogmios with --include-script-cbor")
+                return .nativeScript(try OgmiosNativeScripts.nativeScript(clauses: nativeScript.json))
             }
             let data = try LedgerValues.hexBytes(cbor, "Ogmios native script cbor")
             do {
@@ -1005,24 +1023,9 @@ public actor OgmiosChainContext: ChainContext {
         if let metadataUrl = ogmiosParams.metadata?.url,
             let metadataHash = ogmiosParams.metadata?.hash
         {
-            let hashData = try LedgerValues.hash32(hex: metadataHash.description, "Ogmios pool metadata hash")
             let url = try LedgerValues.url(metadataUrl, "Ogmios pool metadata URL")
-            let hash = PoolMetadataHash(payload: hashData)
-            if strict {
-                poolMetadata = try await PoolMetadata.fetch(url: url, poolMetadataHash: hash)
-            } else {
-                do {
-                    poolMetadata = try await PoolMetadata.fetch(
-                        url: url,
-                        poolMetadataHash: hash
-                    )
-                } catch {
-                    poolMetadata = try PoolMetadata(
-                        url: url,
-                        poolMetadataHash: hash
-                    )
-                }
-            }
+            let hash = try LedgerValues.poolMetadataHash(hex: metadataHash.description, "Ogmios pool metadata hash")
+            poolMetadata = try await PoolMetadataDownload.metadata(url: url, hash: hash, strict: strict)
         }
 
         let params = PoolParams(

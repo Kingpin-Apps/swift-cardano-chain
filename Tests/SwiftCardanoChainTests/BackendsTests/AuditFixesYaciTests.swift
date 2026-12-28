@@ -243,7 +243,7 @@ struct AuditFixesYaciTests {
         let transport = MockYaciTransport(referenceScript: (hash: wrongHash, type: "timelock", cbor: ""))
         let context = try makeContext(transport: transport)
         let address = try Address(from: .string(YaciMockData.paymentAddress))
-        await #expect(throws: CardanoChainError.self) { _ = try await context.utxos(address: address) }
+        await #expect(throws: IncompleteListError<UTxO>.self) { _ = try await context.utxos(address: address) }
     }
 
     @Test("A native script is accepted only under its own hash")
@@ -257,6 +257,99 @@ struct AuditFixesYaciTests {
         #expect(throws: CardanoChainError.self) {
             _ = try YaciDevkitChainContext.nativeScript(
                 json: YaciMockData.nativeScriptJSON, expectedHash: String(repeating: "ab", count: 28))
+        }
+    }
+
+    // MARK: - Native scripts written in an unusual way
+
+    @Test("A native script is read from the store's CBOR, so its encoding does not matter",
+          arguments: ScriptCarrier.unusual.indices)
+    func unusualNativeScript(_ index: Int) async throws {
+        let written = ScriptCarrier.unusual[index].script
+        let hash = try scriptHash(script: .nativeScript(NativeScript.fromCBOR(data: Data(hex: written)))).payload.toHex
+        let transport = MockYaciTransport(referenceScript: (hash: hash, type: "timelock", cbor: written))
+        let utxos = try await makeContext(transport: transport)
+            .utxos(address: try Address(from: .string(YaciMockData.paymentAddress)))
+        #expect(utxos.count == 2)
+        let script = try #require(utxos.compactMap(\.output.script).first)
+        #expect(try scriptHash(script: script).payload.toHex == hash)
+    }
+
+    @Test("A script that cannot be read leaves the other outputs in the error")
+    func unreadableNativeScript() async throws {
+        let transport = MockYaciTransport(
+            referenceScript: (hash: String(repeating: "33", count: 28), type: "timelock", cbor: ""))
+        let context = try makeContext(transport: transport)
+        let error = await #expect(throws: IncompleteListError<UTxO>.self) {
+            _ = try await context.utxos(address: try Address(from: .string(YaciMockData.paymentAddress)))
+        }
+        #expect(error?.readable.count == 1)
+        #expect(error?.unreadable.count == 1)
+    }
+
+    // MARK: - Reply identity
+
+    @Test("utxo(input:) refuses a reply about another output", arguments: [
+        #""tx_hash": "\#(YaciMockData.spentTxHash)", "output_index": 0"#,
+        #""tx_hash": "\#(YaciMockData.utxoTxHash)", "output_index": 1"#,
+        #""output_index": 0"#,
+    ])
+    func otherOutput(_ identity: String) async throws {
+        let body = #"{\#(identity), "owner_addr": "\#(YaciMockData.paymentAddress)", "lovelace_amount": 1000000}"#
+        let context = try makeContext(transport: MockYaciTransport(overrides: ["getUtxo": body]))
+        await #expect(throws: CardanoChainError.self) { _ = try await context.utxo(input: try indexedInput) }
+    }
+
+    // MARK: - Votes in one block
+
+    private static func vote(_ tx: String, slot: Int, index: Int, _ vote: String) -> String {
+        """
+        {"tx_hash": "\(String(repeating: tx, count: 32))", "slot": \(slot), "index": \(index), "vote": "\(vote)",
+         "voter_type": "DREP_KEY_HASH", "voter_hash": "\(YaciMockData.drepHex)", "gov_action_index": 0}
+        """
+    }
+
+    private func votes(_ rows: [String]) async throws -> GovActionVotes {
+        let context = try makeContext(transport: MockYaciTransport(overrides: [
+            "getVotingProceduresByGovActionProposalTx": "[" + rows.joined(separator: ",") + "]"]))
+        return try await context.govActionVotes(govActionID: GovActionID(
+            transactionID: try TransactionId(from: .string(YaciMockData.proposalTxHash)), govActionIndex: 0))
+    }
+
+    @Test("Different votes from two transactions of one block throw, in either order", arguments: [0, 1])
+    func votesInOneBlock(_ index: Int) async throws {
+        let rows = [Self.vote("aa", slot: 7, index: index, "NO"), Self.vote("bb", slot: 7, index: 0, "YES")]
+        await #expect(throws: CardanoChainError.self) { _ = try await votes(rows) }
+        await #expect(throws: CardanoChainError.self) { _ = try await votes(rows.reversed()) }
+    }
+
+    @Test("The later vote counts when its order is known, and equal votes need none")
+    func orderedVotes() async throws {
+        let no = Self.vote("aa", slot: 7, index: 1, "NO")
+        for (rows, expected) in [
+            // A later block.
+            ([no, Self.vote("bb", slot: 8, index: 0, "YES")], Vote.yes),
+            // One transaction.
+            ([no, Self.vote("aa", slot: 7, index: 0, "YES")], .no),
+            // Two transactions that agree.
+            ([no, Self.vote("bb", slot: 7, index: 0, "NO")], .no),
+            // Superseded by a later block, whatever came first.
+            ([no, Self.vote("bb", slot: 7, index: 0, "YES"), Self.vote("cc", slot: 9, index: 0, "ABSTAIN")], .abstain),
+        ] {
+            #expect(try await votes(rows).dRepVotes.map(\.vote) == [expected])
+            #expect(try await votes(rows.reversed()).dRepVotes.map(\.vote) == [expected])
+        }
+    }
+
+    // MARK: - Evaluation
+
+    @Test("An evaluation without a budget for every redeemer throws")
+    func partialEvaluation() async throws {
+        let context = try makeContext(transport: MockYaciTransport(overrides: [
+            "evaluateTx": #"{"result": {"EvaluationResult": {"mint:0": {"memory": 1, "steps": 2}}}}"#]))
+        #expect(try await context.evaluateTxCBOR(cbor: transactionCBOR(redeemers: ["mint:0"])).count == 1)
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.evaluateTxCBOR(cbor: transactionCBOR(redeemers: ["mint:0", "mint:1"]))
         }
     }
 }

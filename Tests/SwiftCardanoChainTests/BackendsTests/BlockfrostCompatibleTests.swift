@@ -45,9 +45,10 @@ struct BlockfrostCompatibleTests {
                 #"{"result":{"EvaluationResult":{"spend:0":{"memory":1700,"steps":476468}}}}"#)
         ])
         let demeter = try await demeter(transport)
-        let units = try await demeter.evaluateTxCBOR(cbor: Data([0x84, 0xa0, 0xff]))
+        let cbor = transactionCBOR(redeemers: ["spend:0"])
+        let units = try await demeter.evaluateTxCBOR(cbor: cbor)
         #expect(units.count == 1)
-        #expect(transport.log.first(Operations.PostUtilsTxsEvaluate.id)?.body == Data("84a0ff".utf8))
+        #expect(transport.log.first(Operations.PostUtilsTxsEvaluate.id)?.body == Data(cbor.toHex.utf8))
     }
 
     @Test("A script that many UTxOs reference is read once")

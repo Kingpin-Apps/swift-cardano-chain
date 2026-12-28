@@ -50,6 +50,19 @@ struct ClientMiddlewaresTests {
         #expect(await server.seen == 3)
     }
 
+    @Test("After one request ran out of attempts, the next are sent once each until one succeeds")
+    func givesUpOnce() async throws {
+        let server = Server(busy: 5)
+        let middleware = RateLimitMiddleware(delays: [.milliseconds(1), .milliseconds(1)])
+        let statuses = try await RateLimitMiddleware.waiting {
+            var statuses: [Int] = []
+            for _ in 0..<4 { statuses.append(try await send(middleware, server)) }
+            return statuses
+        }
+        #expect(statuses == [429, 429, 429, 200])
+        #expect(await server.seen == 6)
+    }
+
     @Test("Any other request gets its 429 at once, and so does a body that can be sent only once")
     func notWaiting() async throws {
         let middleware = RateLimitMiddleware(delays: [.milliseconds(1)])

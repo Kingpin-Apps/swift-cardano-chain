@@ -371,18 +371,9 @@ public struct KupoChainContext: ChainContext {
     }
 
     /// Datum bytes Kupo returned, checked against the hash they were listed or
-    /// requested under: Blake2b-256 of the exact bytes must equal `hex`.
+    /// requested under.
     static func checkedDatum(_ bytes: Data, hash hex: String) throws -> Data {
-        let actual: String
-        do {
-            actual = try RawPlutusData.fromCBOR(data: bytes).hash().payload.toHex
-        } catch {
-            throw CardanoChainError.valueError("Kupo datum \(hex) is not Plutus data: \(error)")
-        }
-        guard actual == hex.lowercased() else {
-            throw CardanoChainError.valueError("Kupo datum listed as \(hex) hashes to \(actual)")
-        }
-        return bytes
+        try LedgerValues.checkedDatum(bytes, hash: hex, "Kupo datum")
     }
 
     /// A script Kupo returned, checked against the hash it was listed under.

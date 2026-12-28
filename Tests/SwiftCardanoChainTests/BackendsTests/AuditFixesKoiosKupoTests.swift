@@ -232,15 +232,25 @@ struct AuditFixesKoiosTests {
     func evaluationFailsClosed(body: String) async throws {
         let context = try await Self.context(["ogmios": body])
         await #expect(throws: CardanoChainError.self) {
-            _ = try await context.evaluateTxCBOR(cbor: Data([0x84]))
+            _ = try await context.evaluateTxCBOR(cbor: transactionCBOR(redeemers: ["spend:0"]))
         }
     }
 
     @Test("A readable evaluation still returns its budgets")
     func evaluationSucceeds() async throws {
-        let units = try await Self.context().evaluateTxCBOR(cbor: Data([0x84]))
+        let units = try await Self.context().evaluateTxCBOR(cbor: transactionCBOR(redeemers: ["spend:0"]))
         #expect(units.count == 1)
         #expect(units.values.first == ExecutionUnits(mem: 1_000_000, steps: 500_000_000))
+    }
+
+    @Test("An evaluation without a budget for every redeemer throws")
+    func partialEvaluation() async throws {
+        for keys in [["spend:0", "mint:0"], ["mint:0"]] {
+            let context = try await Self.context()
+            await #expect(throws: CardanoChainError.self) {
+                _ = try await context.evaluateTxCBOR(cbor: transactionCBOR(redeemers: keys))
+            }
+        }
     }
 
     // MARK: Output token quantities

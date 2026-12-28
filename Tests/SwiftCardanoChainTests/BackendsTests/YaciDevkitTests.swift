@@ -557,7 +557,8 @@ struct YaciDevkitChainContextTests {
     @Test("Test evaluateTxCBOR renames the Ogmios script purposes")
     func testEvaluateTxCBOR() async throws {
         let context = try makeContext()
-        let units = try await context.evaluateTxCBOR(cbor: Data([0x84, 0xA7]))
+        let units = try await context.evaluateTxCBOR(
+            cbor: transactionCBOR(redeemers: ["spend:0", "reward:1", "cert:0"]))
 
         #expect(units.count == 3)
         #expect(units["spend:0"]?.mem == 1_000_000)
@@ -579,7 +580,7 @@ struct YaciDevkitChainContextTests {
             ])
         let context = try makeContext(transport: transport)
 
-        let units = try await context.evaluateTxCBOR(cbor: Data([0x84]))
+        let units = try await context.evaluateTxCBOR(cbor: transactionCBOR(redeemers: ["spend:2"]))
 
         #expect(units["spend:2"]?.mem == 55)
         #expect(units["spend:2"]?.steps == 66)
@@ -591,7 +592,7 @@ struct YaciDevkitChainContextTests {
         let context = try makeContext(transport: transport)
 
         await #expect(throws: CardanoChainError.self) {
-            _ = try await context.evaluateTxCBOR(cbor: Data([0x84]))
+            _ = try await context.evaluateTxCBOR(cbor: transactionCBOR(redeemers: ["spend:0"]))
         }
     }
 

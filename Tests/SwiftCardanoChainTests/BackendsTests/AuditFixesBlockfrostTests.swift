@@ -394,7 +394,7 @@ struct AuditFixesBlockfrostTests {
             operation == "post/utils/txs/evaluate" ? json(body) : nil
         }
         let context = try await blockfrostContext(transport)
-        let units = try await context.evaluateTxCBOR(cbor: Data(hex: signedTxHex))
+        let units = try await context.evaluateTxCBOR(cbor: transactionCBOR(redeemers: ["spend:0"]))
         let key = try LedgerValues.redeemerKey("spend:0", "test")
         #expect(units.count == 1)
         #expect(units[key]?.mem == 1700)
@@ -411,7 +411,7 @@ struct AuditFixesBlockfrostTests {
         }
         let context = try await blockfrostContext(transport)
         await #expect {
-            _ = try await context.evaluateTxCBOR(cbor: Data(hex: signedTxHex))
+            _ = try await context.evaluateTxCBOR(cbor: transactionCBOR(redeemers: ["spend:0"]))
         } throws: { error in
             guard case .transactionFailed = error as? CardanoChainError else { return false }
             return true
@@ -429,7 +429,7 @@ struct AuditFixesBlockfrostTests {
         }
         let context = try await blockfrostContext(transport)
         await #expect(throws: CardanoChainError.self) {
-            _ = try await context.evaluateTxCBOR(cbor: Data(hex: signedTxHex))
+            _ = try await context.evaluateTxCBOR(cbor: transactionCBOR(redeemers: ["spend:0"]))
         }
     }
 
@@ -499,7 +499,7 @@ struct AuditFixesBlockfrostTests {
                 """)
         }
         let context = try await blockfrostContext(transport)
-        await #expect(throws: CardanoChainError.self) {
+        await #expect(throws: IncompleteListError<UTxO>.self) {
             _ = try await context.utxos(address: try Address(from: .string(testAddress)))
         }
     }
@@ -641,6 +641,147 @@ struct BlockfrostUnregisteredStakeTests {
         let chain = try await context(.init(code: code))
         await #expect(throws: CardanoChainError.self) {
             _ = try await chain.stakeAddressInfo(address: try Address(from: .string(try stakeAddress(1))))
+        }
+    }
+
+    @Test("evaluateTxCBOR throws unless every redeemer has one budget that is not negative", arguments: [
+        #"{"result": {"EvaluationResult": {}}}"#,
+        #"{"result": {"EvaluationResult": {"mint:0": {"memory": 1, "steps": 2}}}}"#,
+        #"{"result": {"EvaluationResult": {"mint:0": {"memory": 1, "steps": 2}, "mint:1": {"memory": -1700, "steps": -476468}}}}"#,
+    ])
+    func incompleteEvaluation(_ body: String) async throws {
+        let transport = ScriptedBlockfrostTransport { operation, _ in
+            operation == "post/utils/txs/evaluate" ? json(body) : nil
+        }
+        let context = try await blockfrostContext(transport)
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.evaluateTxCBOR(cbor: transactionCBOR(redeemers: ["mint:0", "mint:1"]))
+        }
+    }
+
+    // MARK: Native scripts written in an unusual way
+
+    private func carrierTransport(_ carrier: ScriptCarrier, cbor: String?) -> ScriptedBlockfrostTransport {
+        func row(_ tx: String, _ index: Int, _ script: String) -> String {
+            """
+            {"address": "\(testAddress)", "tx_hash": "\(tx)", "tx_index": \(index), "output_index": \(index),
+             "amount": [{"unit": "lovelace", "quantity": "1200000"}], "block": "b", "data_hash": null,
+             "inline_datum": null, "reference_script_hash": \(script)}
+            """
+        }
+        let rows = "[" + row(String(repeating: "39", count: 32), 4, "null") + ","
+            + row(carrier.id, 0, "\"\(carrier.hash)\"") + "]"
+        return ScriptedBlockfrostTransport(fallback: BlockfrostNativeScriptMockTransport()) { operation, _ in
+            switch operation {
+            case "get/addresses/{address}/utxos": json(rows)
+            case "get/txs/{hash}/cbor": json(#"{"cbor": "\#(cbor ?? "84a0")"}"#)
+            default: nil
+            }
+        }
+    }
+
+    @Test("A native script is read as it was written, whatever its encoding or depth",
+          arguments: ScriptCarrier.unusual.indices)
+    func unusualNativeScript(_ index: Int) async throws {
+        let carrier = try ScriptCarrier(script: ScriptCarrier.unusual[index].script, at: testAddress)
+        let context = try await blockfrostContext(carrierTransport(carrier, cbor: carrier.cbor.toHex))
+        let utxos = try await context.utxos(address: carrier.address)
+        #expect(utxos.count == 2)
+        let script = try #require(utxos.first { $0.input == carrier.input }?.output.script)
+        #expect(try scriptHash(script: script).payload.toHex == carrier.hash)
+    }
+
+    @Test("A script that cannot be read leaves the other outputs in the error")
+    func unreadableNativeScript() async throws {
+        let carrier = try ScriptCarrier(script: ScriptCarrier.unusual[0].script, at: testAddress)
+        let context = try await blockfrostContext(carrierTransport(carrier, cbor: nil))
+        let error = await #expect(throws: IncompleteListError<UTxO>.self) {
+            _ = try await context.utxos(address: carrier.address)
+        }
+        #expect(error?.readable.map(\.input.index) == [4])
+        #expect(error?.unreadable.map(\.id) == ["\(carrier.id)#0"])
+    }
+
+    // MARK: Replies about something else, or with a row twice
+
+    @Test("A UTxO list that names an output twice throws")
+    func repeatedOutput() async throws {
+        let row = """
+            {"address": "\(testAddress)", "tx_hash": "\(String(repeating: "39", count: 32))", "tx_index": 0,
+             "output_index": 0, "amount": [{"unit": "lovelace", "quantity": "1200000"}], "block": "b",
+             "data_hash": null, "inline_datum": null, "reference_script_hash": null}
+            """
+        let context = try await blockfrostContext(ScriptedBlockfrostTransport { operation, _ in
+            operation == "get/addresses/{address}/utxos" ? json("[\(row), \(row)]") : nil
+        })
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.utxos(address: try Address(from: .string(testAddress)))
+        }
+    }
+
+    @Test("utxo(input:) refuses the outputs of another transaction")
+    func otherTransaction() async throws {
+        // The reply of the mock transport is about 39a7…, whichever transaction is asked for.
+        let context = try await blockfrostContext(ScriptedBlockfrostTransport { _, _ in nil })
+        func input(_ hash: String) throws -> TransactionInput {
+            TransactionInput(transactionId: try TransactionId(from: .string(hash)), index: 0)
+        }
+        let asked = "39a7a284c2a0948189dc45dec670211cd4d72f7b66c5726c08d9b3df11e44d58"
+        #expect(try await context.utxo(input: input(asked)) != nil)
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.utxo(input: input(String(repeating: "39", count: 32)))
+        }
+    }
+}
+
+// MARK: - Pool metadata requests that fail
+
+/// Answers a pool's metadata request with a status.
+private struct MetadataStatusTransport: ClientTransport {
+    let status: Int
+    let body: String?
+
+    func send(
+        _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String
+    ) async throws -> (HTTPResponse, HTTPBody?) {
+        guard operationID == "get/pools/{pool_id}/metadata" else {
+            return try await BlockfrostPoolMockTransport()
+                .send(request, body: body, baseURL: baseURL, operationID: operationID)
+        }
+        return (
+            HTTPResponse(status: .init(code: status), headerFields: [.contentType: "application/json"]),
+            self.body.map { HTTPBody(Data($0.utf8)) }
+        )
+    }
+}
+
+@Suite("Blockfrost pool metadata requests")
+struct BlockfrostPoolMetadataStatusTests {
+    private func pool(_ status: Int, _ body: String?, strict: Bool) async throws -> StakePoolInfo {
+        let context = try await BlockFrostChainContext(
+            projectId: "fake-project-id", network: .preview,
+            client: Client(
+                serverURL: URL(string: "https://cardano-preview.blockfrost.io/api/v0")!,
+                transport: MetadataStatusTransport(status: status, body: body)))
+        return try await context.stakePoolInfo(poolId: poolBech32, strict: strict)
+    }
+
+    private static func failure(_ status: Int) -> String {
+        #"{"status_code":\#(status),"error":"Error","message":"no"}"#
+    }
+
+    @Test("A metadata request that fails throws when strict, and leaves the metadata out when not",
+          arguments: [403, 429, 500, 503])
+    func failed(_ status: Int) async throws {
+        await #expect(throws: (any Error).self) { _ = try await pool(status, Self.failure(status), strict: true) }
+        #expect(try await pool(status, Self.failure(status), strict: false).poolParams.poolMetadata == nil)
+    }
+
+    @Test("A pool without metadata is read, strict or not", arguments: [404, 200])
+    func none(_ status: Int) async throws {
+        let body = status == 200 ? "{}" : Self.failure(status)
+        for strict in [true, false] {
+            #expect(try await pool(status, body, strict: strict).poolParams.poolMetadata == nil)
         }
     }
 }

@@ -178,6 +178,10 @@ let pool = try await context.stakePoolInfo(poolId: "pool1...")
 - ``ChainContext/utxo(input:)`` reads the live UTxO set, so a spent output returns `nil`
   rather than `isSpent: true`. Wrap Ogmios in a ``KupoChainContext`` to learn whether an
   output was spent.
+- Start Ogmios with `--include-script-cbor`. Without it a native reference script comes only as
+  its clauses, and the context rebuilds it from them. One that was written in an unusual
+  encoding then has another hash than on chain, and nothing in the reply shows it. A script
+  that cannot be rebuilt for certain is reported with ``IncompleteListError``.
 
 ## Error Handling
 

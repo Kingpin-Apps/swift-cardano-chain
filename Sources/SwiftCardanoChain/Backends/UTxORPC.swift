@@ -371,7 +371,8 @@ public struct UTxORPCChainContext: ChainContext {
                 return try UTxORPCMapping.executionUnits(report)
             }
         }
-        return try UTxORPCMapping.executionUnits(report)
+        return try LedgerValues.completeEvaluation(
+            UTxORPCMapping.executionUnits(report).map { ($0.key, $0.value) }, of: cbor, "UTxO RPC evaluation")
     }
 
     /// Evaluates the transaction's scripts with the local CEK machine: its

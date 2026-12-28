@@ -631,6 +631,9 @@ struct BlockfrostNativeScriptMockTransport: ClientTransport {
     static let scriptHash = "eb44b315526c70154d74f5cf6268f640253c59a2a08d85ee25c8bde4"
     static let keyHash = "646d1b3ac94568a422b687db6c47acdf849f1674982ae4f9a494be43"
 
+    static let address =
+        "addr_test1qp4kux2v7xcg9urqssdffff5p0axz9e3hcc43zz7pcuyle0e20hkwsu2ndpd9dh9anm4jn76ljdz0evj22stzrw9egxqmza5y3"
+
     private let fallback = MockTransport()
 
     func send(
@@ -640,13 +643,14 @@ struct BlockfrostNativeScriptMockTransport: ClientTransport {
         operationID: String
     ) async throws -> (HTTPTypes.HTTPResponse, OpenAPIRuntime.HTTPBody?) {
         let payload: String
+        let carrier = try ScriptCarrier(script: "8200581c" + Self.keyHash, at: Self.address)
 
         switch operationID {
             case "get/addresses/{address}/utxos":
                 payload = """
                     [{
-                        "address": "addr_test1qp4kux2v7xcg9urqssdffff5p0axz9e3hcc43zz7pcuyle0e20hkwsu2ndpd9dh9anm4jn76ljdz0evj22stzrw9egxqmza5y3",
-                        "tx_hash": "39a7a284c2a0948189dc45dec670211cd4d72f7b66c5726c08d9b3df11e44d58",
+                        "address": "\(Self.address)",
+                        "tx_hash": "\(carrier.id)",
                         "tx_index": 0,
                         "output_index": 0,
                         "amount": [{"unit": "lovelace", "quantity": "1000000"}],
@@ -660,8 +664,8 @@ struct BlockfrostNativeScriptMockTransport: ClientTransport {
                 payload = """
                     {"script_hash": "\(Self.scriptHash)", "type": "timelock", "serialised_size": null}
                     """
-            case "get/scripts/{script_hash}/json":
-                payload = #"{"json": {"type": "sig", "keyHash": "\#(Self.keyHash)"}}"#
+            case "get/txs/{hash}/cbor":
+                payload = #"{"cbor": "\#(carrier.cbor.toHex)"}"#
             default:
                 return try await fallback.send(
                     request, body: body, baseURL: baseURL, operationID: operationID)

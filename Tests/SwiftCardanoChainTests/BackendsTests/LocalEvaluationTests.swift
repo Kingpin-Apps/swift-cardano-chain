@@ -42,6 +42,17 @@ struct LocalEvaluationTests {
     /// looks up, not under the tag's JSON form.
     @Test("Local evaluation keys results the way the transaction builder looks them up")
     func localEvaluationKeys() async throws {
+        let units = try await evaluateMint(redeemers: [0])
+        #expect(units.keys.sorted() == ["mint:0"])
+        #expect((units["mint:0"]?.steps ?? 0) > 0)
+    }
+
+    @Test("Local evaluation of a script without its redeemer throws instead of leaving it out")
+    func localEvaluationWithoutRedeemer() async throws {
+        await #expect(throws: CardanoChainError.self) { _ = try await evaluateMint(redeemers: []) }
+    }
+
+    private func evaluateMint(redeemers indexes: [Int]) async throws -> [String: ExecutionUnits] {
         var parser = UPLCParser()
         let program = try DeBruijnConverter().convert(try parser.parse("(program 1.1.0 (lam ctx (con unit ())))"))
         let script = PlutusV3Script(data: try Primitive.bytes(try FlatEncoder().encode(program)).toCBORData())
@@ -59,17 +70,18 @@ struct LocalEvaluationTests {
             mint: minted,
             collateral: .list([input])
         )
-        let redeemer = Redeemer(
-            tag: .mint, index: 0, data: try Unit().toPlutusData(),
-            exUnits: ExecutionUnits(mem: 14_000_000, steps: 10_000_000_000))
+        let redeemers = try indexes.map { index in
+            Redeemer(
+                tag: .mint, index: index, data: try Unit().toPlutusData(),
+                exUnits: ExecutionUnits(mem: 14_000_000, steps: 10_000_000_000))
+        }
         let tx = Transaction(
             transactionBody: body,
-            transactionWitnessSet: TransactionWitnessSet(redeemers: .list([redeemer]), plutusV3Script: .list([script])))
+            transactionWitnessSet: TransactionWitnessSet(
+                redeemers: redeemers.isEmpty ? nil : .list(redeemers), plutusV3Script: .list([script])))
 
         let context = try await blockfrost()
-        let units = try await context.evaluateTx(
+        return try await context.evaluateTx(
             tx: tx, resolvedInputs: [spent], protocolParameters: try await context.protocolParameters())
-        #expect(units.keys.sorted() == ["mint:0"])
-        #expect((units["mint:0"]?.steps ?? 0) > 0)
     }
 }

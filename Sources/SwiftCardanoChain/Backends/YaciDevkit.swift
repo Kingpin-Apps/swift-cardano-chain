@@ -672,13 +672,19 @@ public actor YaciDevkitChainContext: ChainContext {
     ///
     /// Every page is fetched: the endpoint returns ten rows unless asked for more, and a wallet
     /// with an eleventh UTxO would otherwise lose it without any error.
+    ///
+    /// - Throws: ``IncompleteListError`` with the other outputs when a reference script
+    ///   cannot be read.
     public func utxos(address: Address) async throws -> [UTxO] {
         let bech32 = try address.toBech32()
         let rows = try await addressUtxos(bech32)
 
         var utxos: [UTxO] = []
+        var unreadable: [UnreadableItem] = []
         for row in rows {
-            guard let txHash = row.txHash, let outputIndex = row.outputIndex else { continue }
+            // An output that cannot be named is still one the address holds: not to be skipped.
+            let txHash = try LedgerValues.required(row.txHash, "Yaci UTxO tx_hash")
+            let outputIndex = try LedgerValues.required(row.outputIndex, "Yaci UTxO output_index")
             let input = TransactionInput(
                 transactionId: try LedgerValues.hash(hex: txHash, as: TransactionId.self, "Yaci TransactionId"),
                 index: try LedgerValues.integer(outputIndex, "Yaci output index")
@@ -691,15 +697,22 @@ public actor YaciDevkitChainContext: ChainContext {
                 guard let policy = item.policyId else { return nil }
                 return (policy + (item.assetName ?? ""), quantity)
             }
-            let output = try await makeOutput(
-                address: row.address ?? bech32,
-                lovelace: nil,
-                units: units,
-                dataHash: row.dataHash,
-                inlineDatum: row.inlineDatum,
-                referenceScriptHash: row.referenceScriptHash
-            )
-            utxos.append(UTxO(input: input, output: output))
+            do {
+                let output = try await makeOutput(
+                    address: row.address ?? bech32,
+                    lovelace: nil,
+                    units: units,
+                    dataHash: row.dataHash,
+                    inlineDatum: row.inlineDatum,
+                    referenceScriptHash: row.referenceScriptHash
+                )
+                utxos.append(UTxO(input: input, output: output))
+            } catch let error as UnreadableScript {
+                unreadable.append(UnreadableItem(id: "\(txHash)#\(outputIndex)", reason: error.description))
+            }
+        }
+        guard unreadable.isEmpty else {
+            throw IncompleteListError(list: "Yaci UTxOs of \(bech32)", readable: utxos, unreadable: unreadable)
         }
         return utxos
     }
@@ -743,6 +756,8 @@ public actor YaciDevkitChainContext: ChainContext {
             )
         }
 
+        try LedgerValues.sameOutput(
+            txHash: row.txHash, index: row.outputIndex, as: input, "Yaci UTxO \(txHash)#\(index)")
         guard let address = row.ownerAddr, !address.isEmpty else {
             throw CardanoChainError.yaciDevkitError("Yaci UTxO \(txHash)#\(index) has no owner address")
         }
@@ -755,14 +770,19 @@ public actor YaciDevkitChainContext: ChainContext {
             guard let policy = item.policyId else { return nil }
             return (policy + (item.assetName ?? ""), quantity)
         }
-        let txOut = try await makeOutput(
-            address: address,
-            lovelace: row.lovelaceAmount.map { BigInt($0) },
-            units: units,
-            dataHash: row.dataHash,
-            inlineDatum: row.inlineDatum,
-            referenceScriptHash: row.referenceScriptHash
-        )
+        let txOut: TransactionOutput
+        do {
+            txOut = try await makeOutput(
+                address: address,
+                lovelace: row.lovelaceAmount.map { BigInt($0) },
+                units: units,
+                dataHash: row.dataHash,
+                inlineDatum: row.inlineDatum,
+                referenceScriptHash: row.referenceScriptHash
+            )
+        } catch let error as UnreadableScript {
+            throw CardanoChainError.yaciDevkitError("Yaci UTxO \(txHash)#\(index): \(error)")
+        }
 
         let live = try await addressUtxos(address)
         let isUnspent = live.contains {
@@ -808,7 +828,11 @@ public actor YaciDevkitChainContext: ChainContext {
 
         var script: ScriptType? = nil
         if let referenceScriptHash, !referenceScriptHash.isEmpty {
-            script = try await getScript(scriptHash: referenceScriptHash)
+            do {
+                script = try await getScript(scriptHash: referenceScriptHash)
+            } catch where !(error is UnreadableScript) && !ReferenceScripts.gotNoAnswer(error) {
+                throw UnreadableScript(hash: referenceScriptHash, reason: "\(error)")
+            }
         }
 
         return TransactionOutput(
@@ -842,19 +866,44 @@ public actor YaciDevkitChainContext: ChainContext {
                 type: info._type?.rawValue ?? "", bytes: bytes, expectedHash: scriptHash
             )
         case .timelock, nil:
-            let json = try await perform("get the JSON of script \(scriptHash)") {
-                try await api.client.getScriptJsonByHash(path: .init(scriptHash: scriptHash)).ok.body.json
+            do {
+                return try await nativeScriptFromCBOR(scriptHash)
+            } catch where !ReferenceScripts.gotNoAnswer(error) {
+                do {
+                    return try await nativeScriptFromJSON(scriptHash)
+                } catch let second where !ReferenceScripts.gotNoAnswer(second) {
+                    throw UnreadableScript(hash: scriptHash, reason: "\(error); from its JSON: \(second)")
+                }
             }
-            guard let node = json.json,
-                let data = try? JSONEncoder().encode(node),
-                let text = String(data: data, encoding: .utf8)
-            else {
-                throw CardanoChainError.yaciDevkitError("Script \(scriptHash) has no JSON")
-            }
-            // `NativeScript.fromJSON` is the entry point that understands the `{"type": "sig",
-            // …}` shape; decoding the type directly goes through its CBOR representation instead.
-            return try Self.nativeScript(json: text, expectedHash: scriptHash)
         }
+    }
+
+    /// A native script from the store's CBOR route, the form its hash covers.
+    private func nativeScriptFromCBOR(_ scriptHash: String) async throws -> ScriptType {
+        let reply = try await perform("get the CBOR of script \(scriptHash)") {
+            try await api.client.getScriptCborByHash(path: .init(scriptHash: scriptHash)).ok.body.json
+        }
+        let what = "Yaci script \(scriptHash)"
+        let bytes = try LedgerValues.hexBytes(LedgerValues.required(reply.cbor, "\(what) CBOR"), "\(what) CBOR")
+        return try LedgerValues.checkedScript(
+            .nativeScript(try NativeScript.fromCBOR(data: bytes)), hash: scriptHash, "Yaci native script")
+    }
+
+    /// A native script from its JSON, for a store without its CBOR. JSON does not keep how
+    /// the script was written, so an unusual encoding gives another hash and throws.
+    private func nativeScriptFromJSON(_ scriptHash: String) async throws -> ScriptType {
+        let json = try await perform("get the JSON of script \(scriptHash)") {
+            try await api.client.getScriptJsonByHash(path: .init(scriptHash: scriptHash)).ok.body.json
+        }
+        guard let node = json.json,
+            let data = try? JSONEncoder().encode(node),
+            let text = String(data: data, encoding: .utf8)
+        else {
+            throw CardanoChainError.yaciDevkitError("Script \(scriptHash) has no JSON")
+        }
+        // `NativeScript.fromJSON` is the entry point that understands the `{"type": "sig", …}`
+        // shape; decoding the type directly goes through its CBOR representation instead.
+        return try Self.nativeScript(json: text, expectedHash: scriptHash)
     }
 
     /// Build a native script from its JSON, checking that it hashes to `expectedHash`.
@@ -966,7 +1015,8 @@ public actor YaciDevkitChainContext: ChainContext {
             )
         }
 
-        return try Self.evaluationUnits(Self.chainJSON(container))
+        return try LedgerValues.completeEvaluation(
+            Self.evaluationUnits(Self.chainJSON(container)).map { ($0.key, $0.value) }, of: cbor, "Yaci evaluation")
     }
 
     /// The execution units in an evaluation response: Ogmios v5's
@@ -1153,10 +1203,42 @@ public actor YaciDevkitChainContext: ChainContext {
         .map(\.1)
     }
 
-    /// Ordering key for voting procedures: (slot, index). Yaci's voting-procedure rows carry no
-    /// transaction index, so this key cannot order two votes in the same block.
-    private static func voteOrder(_ slot: Int64?, _ index: Int64?) -> (Int64, Int64) {
-        (slot ?? 0, index ?? 0)
+    /// The latest vote of every voter, in the order the voters first appear.
+    ///
+    /// Yaci gives a vote's slot and its index in its transaction, but not the transaction's
+    /// place in the block. The later of two votes in one transaction is known, that of two
+    /// transactions in one block is not: when those differ, this throws rather than pick one.
+    static func latestVotes(
+        _ rows: [Components.Schemas.VotingProcedure], on action: String
+    ) throws -> [Components.Schemas.VotingProcedure] {
+        var latest: [String: [Components.Schemas.VotingProcedure]] = [:]
+        var order: [String] = []
+        for row in rows {
+            let voter = "\(row.voterType?.rawValue ?? ""):\(row.voterHash?.lowercased() ?? "")"
+            guard let known = latest[voter]?.first else {
+                order.append(voter)
+                latest[voter] = [row]
+                continue
+            }
+            let slot = try LedgerValues.required(row.slot, "Yaci vote slot")
+            let knownSlot = try LedgerValues.required(known.slot, "Yaci vote slot")
+            if slot > knownSlot { latest[voter] = [row] }
+            if slot == knownSlot { latest[voter]?.append(row) }
+        }
+        return try order.map { voter in
+            let votes = latest[voter] ?? []
+            guard Set(votes.map(\.vote)).count > 1 else {
+                return try LedgerValues.required(votes.first, "Yaci vote of \(voter)")
+            }
+            let transactions = Set(votes.map { $0.txHash?.lowercased() })
+            guard transactions.count == 1, !transactions.contains(nil) else {
+                throw CardanoChainError.valueError(
+                    "Yaci lists different votes of \(voter) on \(action) in one block, without their order")
+            }
+            let indexed = try votes.map { (index: try LedgerValues.required($0.index, "Yaci vote index"), row: $0) }
+            return try LedgerValues.required(
+                indexed.max { $0.index < $1.index }?.row, "Yaci vote of \(voter)")
+        }
     }
 
     /// Normalise a bech32 or hex pool ID to a `PoolOperator`.
@@ -1288,8 +1370,7 @@ public actor YaciDevkitChainContext: ChainContext {
                 }
                 metadata = try PoolMetadata(
                     url: LedgerValues.url(urlText, "Yaci genesis pool metadata URL"),
-                    poolMetadataHash: PoolMetadataHash(
-                        payload: LedgerValues.hash32(hex: hashHex, "Yaci genesis pool metadata hash")))
+                    poolMetadataHash: LedgerValues.poolMetadataHash(hex: hashHex, "Yaci genesis pool metadata hash"))
             }
 
             result[id] = PoolParams(
@@ -1565,10 +1646,10 @@ public actor YaciDevkitChainContext: ChainContext {
 
         let url = try LedgerValues.url(
             LedgerValues.required(urlString, "Yaci pool metadata URL"), "Yaci pool metadata URL")
-        let hash = PoolMetadataHash(payload: try LedgerValues.hash32(
-            hex: LedgerValues.required(hashString, "Yaci pool metadata hash"), "Yaci pool metadata hash"))
+        let hash = try LedgerValues.poolMetadataHash(
+            hex: LedgerValues.required(hashString, "Yaci pool metadata hash"), "Yaci pool metadata hash")
         if strict {
-            return try await PoolMetadata.fetch(url: url, poolMetadataHash: hash)
+            return try await PoolMetadataDownload.metadata(url: url, hash: hash, strict: true)
         }
         return try PoolMetadata(url: url, poolMetadataHash: hash)
     }
@@ -1883,6 +1964,9 @@ public actor YaciDevkitChainContext: ChainContext {
     ///
     /// The lifecycle epochs carry the same caveat as ``govActionInfo(govActionID:)``: Yaci does
     /// not index governance state, so the outcome epochs are always `nil`.
+    ///
+    /// - Throws: `CardanoChainError.valueError` when a voter's last block holds two different
+    ///   votes from separate transactions: Yaci does not say which one came later.
     public func govActionVotes(govActionID: GovActionID) async throws -> GovActionVotes {
         let proposal = try await findProposal(govActionID)
         let lifetime = try await govActionLifetime()
@@ -1895,6 +1979,9 @@ public actor YaciDevkitChainContext: ChainContext {
     /// from a concluded one — it has no governance state — so this returns every proposal it has
     /// indexed, including expired and enacted ones. Votes are served per proposal, so this makes
     /// at least one further request per proposal.
+    ///
+    /// - Throws: ``IncompleteListError`` with every other proposal when what Yaci gives for
+    ///   one cannot be read, or leaves a voter's last vote open.
     public func govActionsAll() async throws -> [GovActionVotes] {
         let lifetime = try await govActionLifetime()
         let proposals = try await paginate("get the governance proposal list") { page, count in
@@ -1904,9 +1991,18 @@ public actor YaciDevkitChainContext: ChainContext {
         }
 
         var results: [GovActionVotes] = []
+        var unreadable: [UnreadableItem] = []
         for proposal in proposals {
             let id = try Self.govActionID(of: proposal)
-            results.append(try await govActionVotes(proposal: proposal, id: id, lifetime: lifetime))
+            do {
+                results.append(try await govActionVotes(proposal: proposal, id: id, lifetime: lifetime))
+            } catch CardanoChainError.valueError(let reason) {
+                unreadable.append(UnreadableItem(
+                    id: "\(id.transactionID.payload.toHex)#\(id.govActionIndex)", reason: reason ?? "not readable"))
+            }
+        }
+        guard unreadable.isEmpty else {
+            throw IncompleteListError(list: "Yaci governance actions", readable: results, unreadable: unreadable)
         }
         return results
     }
@@ -1993,24 +2089,13 @@ public actor YaciDevkitChainContext: ChainContext {
             ).ok.body.json
         }.filter {
             $0.govActionIndex == index
-        }.sorted {
-            Self.voteOrder($0.slot, $0.index) < Self.voteOrder($1.slot, $1.index)
-        }
-
-        var latest: [String: Components.Schemas.VotingProcedure] = [:]
-        var order: [String] = []
-        for row in rows {
-            let key = "\(row.voterType?.rawValue ?? ""):\(row.voterHash?.lowercased() ?? "")"
-            if latest[key] == nil { order.append(key) }
-            latest[key] = row
         }
 
         var committee: [SwiftCardanoNetwork.CommitteeVote] = []
         var dreps: [SwiftCardanoNetwork.DRepVote] = []
         var pools: [SwiftCardanoNetwork.StakePoolVote] = []
 
-        for key in order {
-            guard let row = latest[key] else { continue }
+        for row in try Self.latestVotes(rows, on: "\(txHash)#\(index)") {
             let payload = try LedgerValues.hash28(
                 hex: LedgerValues.required(row.voterHash, "Yaci vote voter_hash"), "Yaci vote voter_hash")
             guard let vote = GovernanceParsing.parseVote(row.vote?.rawValue) else {

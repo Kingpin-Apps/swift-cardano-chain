@@ -57,6 +57,9 @@ final class RequestLog: @unchecked Sendable {
 struct MockRouteTransport: ClientTransport {
     var routes: [String: MockRoute]
     var log = RequestLog()
+    /// Answers that depend on the request, such as one page of a list. `nil` falls back to
+    /// ``routes``.
+    var answer: (@Sendable (SeenRequest) -> MockRoute?)?
 
     func send(
         _ request: HTTPRequest,
@@ -66,8 +69,9 @@ struct MockRouteTransport: ClientTransport {
     ) async throws -> (HTTPResponse, HTTPBody?) {
         var data: Data?
         if let body { data = try await Data(collecting: body, upTo: 1 << 20) }
-        log.append(SeenRequest(operationID: operationID, request: request, body: data, baseURL: baseURL))
-        guard let route = routes[operationID] else {
+        let seen = SeenRequest(operationID: operationID, request: request, body: data, baseURL: baseURL)
+        log.append(seen)
+        guard let route = answer?(seen) ?? routes[operationID] else {
             throw MockRouteError.noRoute(operationID)
         }
         var fields = HTTPFields()
@@ -81,4 +85,17 @@ struct MockRouteTransport: ClientTransport {
 
 enum MockRouteError: Error {
     case noRoute(String)
+}
+
+/// A value that a test changes while a transport reads it.
+final class Box<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value
+
+    init(_ value: Value) { stored = value }
+
+    var value: Value {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
 }

@@ -123,6 +123,19 @@ To look up a single output, and whether it has been spent, use
 ``ChainContext/utxo(input:)``. Backends that only see the live UTxO set return `nil` for a
 spent output rather than `isSpent: true`.
 
+When the reference script of an output cannot be read, `utxos(address:)` throws
+``IncompleteListError`` rather than leave the output out or return it without its script. The
+error carries every other output, and names those that could not be read:
+
+```swift
+do {
+    utxos = try await context.utxos(address: address)
+} catch let error as IncompleteListError<UTxO> {
+    utxos = error.readable
+    print("Not read: \(error.unreadable.map(\.id))")
+}
+```
+
 ### Protocol Parameters
 
 ```swift
@@ -464,6 +477,8 @@ unwrapped, so keep the final `catch`.
 ### Error Handling
 
 - ``CardanoChainError``
+- ``IncompleteListError``
+- ``UnreadableItem``
 
 ### Data Models
 

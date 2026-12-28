@@ -60,6 +60,8 @@ public protocol ChainContext: Sendable, CustomStringConvertible, CustomDebugStri
     ///
     /// - Parameter address: An address, potentially bech32 encoded.
     /// - Returns: A list of UTxOs.
+    /// - Throws: ``IncompleteListError``, which carries every other output, when the reference
+    ///   script of one cannot be read. No output is left out or returned without its script.
     func utxos(address: Address) async throws -> [UTxO]
 
     /// Get the UTxO for a specific transaction input.
@@ -171,6 +173,8 @@ public protocol ChainContext: Sendable, CustomStringConvertible, CustomDebugStri
     /// Equivalent of `cardano-cli query gov-state --output-json | jq .proposals` shaped
     /// for in-memory filtering by the caller.
     /// - Returns: One `GovActionVotes` per active proposal.
+    /// - Throws: ``IncompleteListError``, which carries every other action, from the backends
+    ///   that read the actions one by one, when what they are sent for one cannot be read.
     func govActionsAll() async throws -> [GovActionVotes]
 
     /// The governance actions that can still be voted on this epoch: not
@@ -303,7 +307,8 @@ public extension ChainContext {
     /// - Returns: A dictionary mapping `"<tag>:<index>"` redeemer keys to consumed
     ///   `ExecutionUnits`, one entry for every redeemer.
     /// - Throws: ``CardanoChainError/transactionFailed(_:)`` listing every redeemer
-    ///   whose script failed, and ``CardanoChainError/valueError(_:)`` when the
+    ///   whose script failed, or every script that has to run and has no redeemer,
+    ///   and ``CardanoChainError/valueError(_:)`` when the
     ///   evaluator reports no budget for a redeemer, rather than a partial result.
     func evaluateTx(
         tx: Transaction,
@@ -329,6 +334,16 @@ public extension ChainContext {
             throw CardanoChainError.transactionFailed(
                 "Transaction evaluation failed: " + failed.map { r in
                     "\(key(r)): \(r.error.map { "\($0)" } ?? "failed")"
+                }.joined(separator: "; ")
+            )
+        }
+
+        // A script that has to run but has no redeemer has no entry above. The ledger
+        // refuses the transaction, and the caller would get one budget too few.
+        guard result.missingRedeemers.isEmpty else {
+            throw CardanoChainError.transactionFailed(
+                "Transaction evaluation failed: no redeemer for " + result.missingRedeemers.map { missing in
+                    "\(missing.tag.description()):\(missing.index) (script \(missing.scriptHash.toHex))"
                 }.joined(separator: "; ")
             )
         }

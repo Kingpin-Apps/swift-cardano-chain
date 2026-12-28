@@ -365,7 +365,8 @@ struct OgmiosChainContextTests {
     @Test("Test evaluateTxCBOR via mock client")
     func testEvaluateTxCBORViaMockClient() async throws {
         let context = try await createMockOgmiosChainContext()
-        let cbor = Data(hex: "deadbeef01020304")
+        let cbor = transactionCBOR(
+            redeemers: ["spend:1", "mint:0", "cert:0", "reward:2", "voting:0", "proposing:1"])
         let units = try await context.evaluateTxCBOR(cbor: cbor)
 
         #expect(units.count == 6)

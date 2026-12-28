@@ -168,6 +168,10 @@ answers without an amount for a registered DRep, it throws an error naming that 
 distribution is never returned with DReps left out. A retired DRep holds no voting power and
 reports `0` without a stake read.
 
+Yaci does not say which of two transactions in one block came first. When a voter's last block
+holds different votes from two transactions, reading that action's votes throws rather than pick
+one, and ``ChainContext/govActionsAll()`` throws ``IncompleteListError`` with the other actions.
+
 ## Verified Against a Live Devnet
 
 This backend is exercised against a running DevKit as well as against mocked responses. The

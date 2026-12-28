@@ -6,7 +6,8 @@ import SwiftCardanoCore
 /// Absent is `nil` where the caller's API has an optional for it; present but
 /// invalid throws. Data that is on chain always passes these checks, so a
 /// failure means the backend sent something corrupt — it is never dropped or
-/// replaced with a made-up value.
+/// replaced with a made-up value. (The ledger does take a pool's metadata hash of
+/// less than 32 bytes; ``poolMetadataHash(hex:_:)`` reads those.)
 extension LedgerValues {
 
     // MARK: URLs and hashes

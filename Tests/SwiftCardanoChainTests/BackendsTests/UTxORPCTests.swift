@@ -215,9 +215,16 @@ struct UTxORPCTests {
                 .with { $0.purpose = .vote; $0.index = 2; $0.exUnits = .with { $0.memory = 10; $0.steps = 20 } },
             ]
         }
-        let units = try await Self.context(chain).evaluateTxCBOR(cbor: Data([0x84]))
+        let units = try await Self.context(chain).evaluateTxCBOR(
+            cbor: transactionCBOR(redeemers: ["spend:0", "voting:2"]))
         #expect(units["spend:0"] == ExecutionUnits(mem: 1_700, steps: 476_468))
         #expect(units["voting:2"] == ExecutionUnits(mem: 10, steps: 20))
+
+        // One redeemer more than there are budgets.
+        let more = transactionCBOR(redeemers: ["spend:0", "voting:2", "mint:0"])
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await Self.context(chain).evaluateTxCBOR(cbor: more)
+        }
     }
 
     /// A transaction-level error has no purpose and must not read as redeemer 0.
@@ -230,7 +237,7 @@ struct UTxORPCTests {
             ]
         }
         do {
-            _ = try await Self.context(chain).evaluateTxCBOR(cbor: Data([0x84]))
+            _ = try await Self.context(chain).evaluateTxCBOR(cbor: transactionCBOR(redeemers: ["spend:0"]))
             Issue.record("evaluation should have failed")
         } catch CardanoChainError.transactionFailed(let message) {
             #expect(message?.contains("mint:0: script failed") == true)

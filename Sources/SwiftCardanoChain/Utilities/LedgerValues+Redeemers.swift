@@ -1,5 +1,6 @@
 import Foundation
 import SwiftCardanoCore
+import SwiftCardanoUPLC
 
 extension LedgerValues {
     /// Every name a provider uses for a redeemer purpose: the ledger's own
@@ -33,6 +34,13 @@ extension LedgerValues {
         let tag = try redeemerTag(purpose: purpose, what)
         let index: UInt64 = try index.checked("\(what) index")
         return "\(tag.description()):\(index)"
+    }
+
+    /// The key of every redeemer in a transaction's witness set.
+    static func redeemerKeys(of transaction: Transaction) -> [String] {
+        PhaseTwo.redeemers(of: transaction).map { redeemer in
+            "\(redeemer.tag.map { $0.description() } ?? "unknown"):\(redeemer.index)"
+        }
     }
 
     /// A provider's `<purpose>:<index>` key in the form ``redeemerKey(purpose:index:_:)`` gives.

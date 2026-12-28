@@ -813,7 +813,7 @@ public actor KoiosChainContext: ChainContext {
             )
         )
 
-        var returnVal: [String: ExecutionUnits] = [:]
+        var budgets: [(key: String, units: ExecutionUnits)] = []
 
         switch result {
         case .ok(let okResponse):
@@ -840,13 +840,8 @@ public actor KoiosChainContext: ChainContext {
                     // Ogmios purpose names, keyed the way the transaction builder looks them up.
                     let key = try LedgerValues.redeemerKey(purpose: purpose, index: index, "Koios evaluation")
 
-                    // Execution units are natural numbers; a negative budget is refused.
-                    let mem: UInt64 = try memory.checked("Koios evaluation memory")
-                    let steps: UInt64 = try cpu.checked("Koios evaluation cpu")
-                    returnVal[key] = ExecutionUnits(
-                        mem: try mem.checked("Koios evaluation memory"),
-                        steps: try steps.checked("Koios evaluation cpu")
-                    )
+                    budgets.append((key, try LedgerValues.executionUnits(
+                        mem: memory, steps: cpu, "Koios evaluation \(key)")))
                 }
             } catch let error as CardanoChainError {
                 throw error
@@ -856,7 +851,7 @@ public actor KoiosChainContext: ChainContext {
         default:
             throw CardanoChainError.koiosError("Failed to evaluate TxCBOR: \(result)")
         }
-        return returnVal
+        return try LedgerValues.completeEvaluation(budgets, of: cbor, "Koios evaluation")
     }
 
     /// Get the stake address information.
@@ -1104,17 +1099,9 @@ public actor KoiosChainContext: ChainContext {
         if pool.metaUrl != nil || pool.metaHash != nil {
             let url = try LedgerValues.url(
                 LedgerValues.required(pool.metaUrl, "Koios pool meta_url"), "Koios pool meta_url")
-            let hash = PoolMetadataHash(payload: try LedgerValues.hash32(
-                hex: LedgerValues.required(pool.metaHash, "Koios pool meta_hash"), "Koios pool meta_hash"))
-            if strict {
-                poolMetadata = try await PoolMetadata.fetch(url: url, poolMetadataHash: hash)
-            } else {
-                do {
-                    poolMetadata = try await PoolMetadata.fetch(url: url, poolMetadataHash: hash)
-                } catch {
-                    poolMetadata = try PoolMetadata(url: url, poolMetadataHash: hash)
-                }
-            }
+            let hash = try LedgerValues.poolMetadataHash(
+                hex: LedgerValues.required(pool.metaHash, "Koios pool meta_hash"), "Koios pool meta_hash")
+            poolMetadata = try await PoolMetadataDownload.metadata(url: url, hash: hash, strict: strict)
         }
 
         let params = PoolParams(

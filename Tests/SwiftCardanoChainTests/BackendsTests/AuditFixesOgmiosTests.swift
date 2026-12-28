@@ -105,8 +105,6 @@ struct AuditFixesOgmiosTests {
 
     @Test("An Ogmios native reference script is decoded from its cbor")
     func nativeScriptFromCBOR() async throws {
-        // SwiftOgmios types `json` as a String, so the schema's clause object
-        // cannot reach this code yet; the cbor is what is read.
         let script = #""script":{"language":"native","json":"{}","cbor":"\#(Self.nativeScriptCBOR)"}"#
         let context = try await utxoContext([utxoEntry(extra: script)])
         let utxos = try await context.utxos(address: try Address(from: .string(fixtureAddress)))
@@ -123,8 +121,82 @@ struct AuditFixesOgmiosTests {
     func nativeScriptWithoutCBORThrows() async throws {
         let script = #""script":{"language":"native","json":"{\"clause\":\"signature\"}"}"#
         let context = try await utxoContext([utxoEntry(extra: script)])
-        await #expect(throws: CardanoChainError.self) {
+        await #expect(throws: IncompleteListError<UTxO>.self) {
             _ = try await context.utxos(address: try Address(from: .string(fixtureAddress)))
+        }
+    }
+
+    private static func object(_ clause: String, cbor: String? = nil) -> String {
+        #""script":{"language":"native","json":\#(clause)\#(cbor.map { #","cbor":"\#($0)""# } ?? "")}"#
+    }
+
+    private static let key = String(repeating: "ab", count: 28)
+
+    /// Every clause of Ogmios's published schema, and the same script in CBOR.
+    static let clauses: [(json: String, cbor: String)] = [
+        (#"{"clause":"signature","from":"\#(key)"}"#, "8200581c" + key),
+        (#"{"clause":"any","from":[{"clause":"signature","from":"\#(key)"},{"clause":"before","slot":9}]}"#,
+         "8202828200581c" + key + "820509"),
+        (#"{"clause":"all","from":[{"clause":"after","slot":42}]}"#, "8201818204182a"),
+        (#"{"clause":"some","atLeast":1,"from":[{"clause":"after","slot":42}]}"#, "830301818204182a"),
+    ]
+
+    @Test("A native script in the form of Ogmios's schema is read, with its cbor and without",
+          arguments: clauses.indices, [true, false])
+    func schemaNativeScript(_ index: Int, withCBOR: Bool) async throws {
+        let (json, cbor) = Self.clauses[index]
+        let hash = try scriptHash(script: .nativeScript(NativeScript.fromCBOR(data: Data(hex: cbor))))
+        let context = try await utxoContext([
+            utxoEntry(index: 1), utxoEntry(extra: Self.object(json, cbor: withCBOR ? cbor : nil)),
+        ])
+        let utxos = try await context.utxos(address: try Address(from: .string(fixtureAddress)))
+        #expect(utxos.count == 2)
+        let script = try #require(utxos.last?.output.script)
+        #expect(try scriptHash(script: script) == hash)
+        let single = try await utxoContext([utxoEntry(extra: Self.object(json, cbor: withCBOR ? cbor : nil))])
+        let input = TransactionInput(
+            transactionId: try TransactionId(from: .string(String(repeating: "39", count: 32))), index: 0)
+        let found = try #require(try await single.utxo(input: input)?.0.output.script)
+        #expect(try scriptHash(script: found) == hash)
+    }
+
+    /// Clauses that cannot be rebuilt: unknown, unfinished, or nested past any safe depth.
+    static let unreadableClauses = [
+        #"{"clause":"never"}"#, #"{"clause":"signature"}"#,
+        String(repeating: #"{"clause":"all","from":["#, count: 5_000) + #"{"clause":"after","slot":1}"#
+            + String(repeating: "]}", count: 5_000),
+    ]
+
+    @Test("One native script that cannot be rebuilt leaves the other outputs in the error",
+          arguments: unreadableClauses.indices)
+    func unreadableNativeScript(_ index: Int) async throws {
+        let entry = utxoEntry(extra: Self.object(Self.unreadableClauses[index]))
+        let context = try await utxoContext([utxoEntry(index: 1), entry])
+        let error = await #expect(throws: IncompleteListError<UTxO>.self) {
+            _ = try await context.utxos(address: try Address(from: .string(fixtureAddress)))
+        }
+        #expect(error?.readable.map(\.input.index) == [1])
+        #expect(error?.unreadable.map(\.id) == [String(repeating: "39", count: 32) + "#0"])
+        let input = TransactionInput(
+            transactionId: try TransactionId(from: .string(String(repeating: "39", count: 32))), index: 0)
+        let single = try await utxoContext([entry])
+        await #expect(throws: CardanoChainError.self) { _ = try await single.utxo(input: input) }
+    }
+
+    // MARK: Evaluation
+
+    @Test("An evaluation without a budget for every redeemer throws")
+    func partialEvaluation() async throws {
+        let result = #"[{"validator":{"purpose":"mint","index":0},"budget":{"memory":1,"cpu":2}}]"#
+        for (keys, complete) in [(["mint:0"], true), (["mint:0", "mint:1"], false)] {
+            let context = try await makeContext(RecordingOgmiosHTTPConnection(
+                overrides: ["evaluateTransaction": rpc("evaluateTransaction", result: result)]))
+            let cbor = transactionCBOR(redeemers: keys)
+            if complete {
+                #expect(try await context.evaluateTxCBOR(cbor: cbor)["mint:0"] == ExecutionUnits(mem: 1, steps: 2))
+            } else {
+                await #expect(throws: CardanoChainError.self) { _ = try await context.evaluateTxCBOR(cbor: cbor) }
+            }
         }
     }
 
