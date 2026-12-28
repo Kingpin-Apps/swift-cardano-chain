@@ -377,11 +377,27 @@ public actor CardanoCliChainContext: ChainContext {
     /// The Plutus script a reference script's `cborHex` holds: one CBOR byte string around
     /// the program, the form its hash is taken over.
     ///
-    /// cardano-cli 8 wraps the script in one more byte string and cardano-cli 11 does not,
-    /// so the extra one is taken off only when it is there.
+    /// cardano-cli 10.0 to 10.3 wrap the script in one more byte string and later versions do
+    /// not, so the extra one is taken off only when it is there. A program that is not wrapped
+    /// never starts like a byte string: its first byte is its language version.
     static func plutusScriptBytes(_ cbor: Data) -> Data {
-        guard let inner = byteString(cbor), byteString(inner) != nil else { return cbor }
+        guard let inner = byteString(cbor), startsWithByteString(inner) else { return cbor }
         return inner
+    }
+
+    /// Whether `data` starts with a complete CBOR byte string of a definite length, which is
+    /// what the ledger reads as a script: the length may take up to eight bytes, and a V1 or
+    /// V2 script may have bytes after it.
+    private static func startsWithByteString(_ data: Data) -> Bool {
+        let bytes = [UInt8](data)
+        guard let first = bytes.first, first >> 5 == 2 else { return false }
+        let info = Int(first & 0x1f)
+        guard info <= 27 else { return false }
+        let lengthBytes = info < 24 ? 0 : 1 << (info - 24)
+        guard bytes.count > lengthBytes else { return false }
+        let length = lengthBytes == 0
+            ? UInt64(info) : bytes[1...lengthBytes].reduce(UInt64(0)) { $0 << 8 | UInt64($1) }
+        return length <= UInt64(bytes.count - 1 - lengthBytes)
     }
 
     /// What the CBOR byte string `data` holds, or `nil` when `data` is not exactly one.

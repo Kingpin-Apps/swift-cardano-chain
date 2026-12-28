@@ -30,6 +30,24 @@ struct CardanoCLIReferenceScriptTests {
         }
     }
 
+    /// Scripts the ledger accepts whose byte string has more behind it or a long length.
+    @Test("A Plutus script in an unusual encoding keeps its bytes, wrapped or not", arguments: [
+        ("PlutusScriptV1", "45010000249900"), ("PlutusScriptV2", "45010000249900"),
+        ("PlutusScriptV2", "5b00000000000000050100002499"), ("PlutusScriptV3", "5b00000000000000050101002499"),
+        ("PlutusScriptV2", "58050100002499"),
+    ])
+    func unusualPlutusScript(_ type: String, _ hex: String) throws {
+        let bytes = Data(hex: hex)
+        let expected: ScriptType = switch type {
+        case "PlutusScriptV1": .plutusV1Script(PlutusV1Script(data: bytes))
+        case "PlutusScriptV2": .plutusV2Script(PlutusV2Script(data: bytes))
+        default: .plutusV3Script(PlutusV3Script(data: bytes))
+        }
+        for printed in [hex, String(format: "%02x", 0x40 + bytes.count) + hex] {
+            #expect(try Self.script(#"{"type":"\#(type)","description":"","cborHex":"\#(printed)"}"#) == expected)
+        }
+    }
+
     @Test("A native reference script is read from cborHex or from its clauses")
     func nativeReferenceScript() throws {
         let key = VerificationKeyHash(payload: Data(repeating: 7, count: 28))
