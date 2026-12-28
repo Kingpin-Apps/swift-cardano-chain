@@ -83,6 +83,11 @@ transfer.evaluations.append(
 try transfer.save(to: FilePath("/path/to/transfer.json"))
 ```
 
+Each UTxO is stored as the hex of its CBOR, so an inline datum keeps the bytes its hash is
+taken over. Files from earlier versions, which hold each UTxO as JSON text, can still be
+loaded. Earlier versions cannot load a file written by this one, so update both machines.
+The hash of an inline datum from an older file can be wrong: write the file again to correct it.
+
 ## Step 2 — Transfer the File
 
 Copy `/path/to/transfer.json` to the offline machine by any secure means (USB, encrypted

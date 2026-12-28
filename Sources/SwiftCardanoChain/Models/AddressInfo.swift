@@ -13,6 +13,9 @@ public struct AddressInfo: Codable, CustomStringConvertible {
     public var totalAssetCount: Int?
     public var date: Date
     public var used: Bool
+    /// The unspent outputs at the address. In JSON each is the hex of its CBOR, which keeps
+    /// the bytes of an inline datum, so its hash, and a datum of any depth. The JSON text that
+    /// earlier versions wrote for each is still read, but its datum bytes are lost.
     public var utxos: [UTxO]
     public var stakeAddressInfo: [StakeAddressInfo]
 
@@ -176,7 +179,10 @@ public struct AddressInfo: Codable, CustomStringConvertible {
         self.totalAssetCount = try container.decodeIfPresent(Int.self, forKey: .totalAssetCount)
         self.date = try container.decode(Date.self, forKey: .date)
         self.used = try container.decode(Bool.self, forKey: .used)
-        self.utxos = try container.decode([UTxO].self, forKey: .utxos)
+        // Files written before UTxOs were stored as CBOR hold the JSON text of each.
+        self.utxos = try container.decode([String].self, forKey: .utxos).map { text in
+            text.drop(while: \.isWhitespace).first == "{" ? try UTxO.fromJSON(text) : try UTxO.fromCBORHex(text)
+        }
         self.stakeAddressInfo = try container.decode([StakeAddressInfo].self, forKey: .stakeAddressInfo)
         // `type` and `era` are derived from `address`; ignored on decode.
     }
@@ -195,7 +201,7 @@ public struct AddressInfo: Codable, CustomStringConvertible {
         try container.encodeIfPresent(totalAssetCount, forKey: .totalAssetCount)
         try container.encode(date, forKey: .date)
         try container.encode(used, forKey: .used)
-        try container.encode(utxos, forKey: .utxos)
+        try container.encodeCBORHex(utxos, forKey: .utxos)
         try container.encode(stakeAddressInfo, forKey: .stakeAddressInfo)
     }
     
