@@ -1,5 +1,5 @@
 {
-  "originHash" : "65883e8de3128ca4b122769df9fc4418684291bc738640a71b86951a34f8fd15",
+  "originHash" : "f177761d3fbb5738540b705e4f1b8ee433e539c518ed6f9dbad6bc729cace0c2",
   "pins" : [
     {
       "identity" : "base32",
@@ -177,8 +177,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Kingpin-Apps/swift-cardano-core.git",
       "state" : {
-        "revision" : "a927223608fd8aa38e7b771a1d38117ad64c7e20",
-        "version" : "0.11.3"
+        "revision" : "39c89435e279e04f18cba185a08660503c509ada",
+        "version" : "0.12.0"
       }
     },
     {
@@ -186,8 +186,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Kingpin-Apps/swift-cardano-network.git",
       "state" : {
-        "revision" : "2f6479aa8f21eb747508094b3b96cacffd5e80b8",
-        "version" : "1.3.2"
+        "revision" : "5aab90113e4ced67454228a5cfdedfd68386d74d",
+        "version" : "2.0.0"
       }
     },
     {
@@ -195,8 +195,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Kingpin-Apps/swift-cardano-uplc.git",
       "state" : {
-        "revision" : "a486807e000db7de9d6164ba342782f97d81eb8f",
-        "version" : "0.9.0"
+        "revision" : "93bd0373cd20df3ec7f0eb17c9b8a9ff62034273",
+        "version" : "0.10.0"
       }
     },
     {
@@ -204,8 +204,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/Kingpin-Apps/swift-cardano-utils.git",
       "state" : {
-        "revision" : "7b8bd7b12bb7259585fe5b4e96e40086da13f9a4",
-        "version" : "0.5.13"
+        "revision" : "7c2541f37847de9b07691779fb4869dfd9eab3d3",
+        "version" : "0.5.14"
       }
     },
     {
