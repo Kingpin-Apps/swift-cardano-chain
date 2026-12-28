@@ -1,3 +1,18 @@
+## 0.20.0 (2026-12-28)
+
+### Fix
+
+- store the UTxOs of an offline transfer file as CBOR
+- keep the bytes of inline datums, so their hashes are right
+- check the hash of Koios Plutus scripts and refuse free-form replies nested too deep
+- follow the committee and query types of the next swift-cardano-network
+- read native scripts without their transaction, and do not blame scripts for refused requests
+- refuse incomplete and contradictory Nexus replies
+- refuse incomplete and contradictory Iagon Insight replies
+- read native reference scripts as written and refuse incomplete replies
+- keep the hash of unusually encoded Plutus scripts from cardano-cli
+- report resignations and unknown vote delegations
+
 ## 0.19.3 (2026-12-23)
 
 ### Fix
