@@ -669,9 +669,7 @@ public actor KoiosChainContext: ChainContext {
 
                 if let inlineDatumBytes = result.inlineDatum?.bytes {
                     let datumData = try LedgerValues.hexBytes(inlineDatumBytes, "Koios inline datum")
-                    // Parse as PlutusData first, then wrap in DatumOption
-                    let plutusData = try PlutusData.fromCBOR(data: datumData)
-                    datumOption = DatumOption(datum: plutusData)
+                    datumOption = try LedgerValues.inlineDatum(datumData, hash: result.datumHash, "Koios inline datum")
                 }
 
                 if let scriptKey {
@@ -792,8 +790,7 @@ public actor KoiosChainContext: ChainContext {
 
             if let inlineDatumBytes = result.inlineDatum?.bytes {
                 let datumData = try LedgerValues.hexBytes(inlineDatumBytes, "Koios inline datum")
-                let plutusData = try PlutusData.fromCBOR(data: datumData)
-                datumOption = DatumOption(datum: plutusData)
+                datumOption = try LedgerValues.inlineDatum(datumData, hash: result.datumHash, "Koios inline datum")
             }
 
             if let referenceScript = result.referenceScript {

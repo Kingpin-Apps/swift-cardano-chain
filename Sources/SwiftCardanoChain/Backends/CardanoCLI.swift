@@ -426,12 +426,8 @@ public actor CardanoCliChainContext: ChainContext {
             return try DatumOption.fromCBOR(data: LedgerValues.hexBytes(datum, "\(what) datum"))
         }
         if let raw = entry["inlineDatumRaw"]?.string {
-            let data = try LedgerValues.hexBytes(raw, "\(what) inlineDatumRaw")
-            do {
-                return DatumOption(datum: try PlutusData.fromCBOR(data: data))
-            } catch {
-                throw CardanoChainError.valueError("\(what) inlineDatumRaw is not Plutus data: \(error)")
-            }
+            let what = "\(what) inlineDatumRaw"
+            return try LedgerValues.inlineDatum(LedgerValues.hexBytes(raw, what), what)
         }
         if entry["inlineDatum"].nonNull != nil {
             throw CardanoChainError.valueError(

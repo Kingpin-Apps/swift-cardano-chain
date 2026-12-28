@@ -334,14 +334,12 @@ public struct KupoChainContext: ChainContext {
         var datumOption: DatumOption?
         if case .case1(let hash?)? = match.datumHash {
             if match.datumType == .inline {
-                var cbor = try match.datum.map {
-                    try Self.checkedDatum(LedgerValues.hexBytes($0, "Kupo inline datum"), hash: hash)
-                }
+                var cbor = try match.datum.map { try LedgerValues.hexBytes($0, "Kupo inline datum") }
                 if cbor == nil { cbor = try await datumCBOR(hex: hash) }
                 guard let cbor else {
                     throw CardanoChainError.valueError("Inline datum \(hash) of \(reference) is not known to Kupo")
                 }
-                datumOption = DatumOption(datum: try PlutusData.fromCBOR(data: cbor))
+                datumOption = try LedgerValues.inlineDatum(cbor, hash: hash, "Kupo inline datum")
             } else {
                 outputDatumHash = try LedgerValues.hash(hex: hash, as: DatumHash.self, "Kupo DatumHash")
             }

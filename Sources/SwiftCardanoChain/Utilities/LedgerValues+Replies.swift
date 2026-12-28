@@ -118,6 +118,41 @@ extension LedgerValues {
         return bytes
     }
 
+    /// The datum option of an output whose inline datum a provider gives as `bytes`, the
+    /// Plutus data as it was written.
+    ///
+    /// The option keeps the bytes. The ledger hashes a datum over them, and the same datum
+    /// can be written in several ways, so one encoded again can have another hash.
+    ///
+    /// - Parameter hash: The datum hash the provider lists for the same output, if any. It
+    ///   must be the hash of `bytes`.
+    static func inlineDatum(
+        _ bytes: Data, hash: String? = nil, _ what: @autoclosure () -> String
+    ) throws -> DatumOption {
+        let what = what()
+        let option: DatumOption
+        let actual: DatumHash?
+        do {
+            // [1, #6.24(bytes .cbor plutus_data)], the length in the fewest bytes.
+            let length = withUnsafeBytes(of: UInt64(bytes.count).bigEndian) { Data($0) }
+            let head: Data
+            switch bytes.count {
+            case ..<0x18: head = Data([0x40 | UInt8(bytes.count)])
+            case ..<0x100: head = [0x58] + length.suffix(1)
+            case ..<0x1_0000: head = [0x59] + length.suffix(2)
+            default: head = [0x5a] + length.suffix(4)
+            }
+            option = try DatumOption.fromCBOR(data: [0x82, 0x01, 0xd8, 0x18] + head + bytes)
+            actual = try option.inlineDatumHash()
+        } catch {
+            throw CardanoChainError.valueError("\(what) is not Plutus data: \(error)")
+        }
+        if let hash, let actual, actual.payload.toHex != hash.lowercased() {
+            throw CardanoChainError.valueError("\(what) listed as \(hash) hashes to \(actual.payload.toHex)")
+        }
+        return option
+    }
+
     /// The hash a pool registered for its metadata file, from hex.
     ///
     /// The ledger takes a pool certificate whose metadata hash is shorter than 32 bytes.

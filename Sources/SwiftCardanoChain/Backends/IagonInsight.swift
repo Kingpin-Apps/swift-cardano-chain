@@ -360,10 +360,9 @@ public actor IagonInsightChainContext: ChainContext {
         var datumOption: DatumOption?
         switch o.datumType {
         case "inline":
-            var cbor = try LedgerValues.hexBytes(
+            let cbor = try LedgerValues.hexBytes(
                 LedgerValues.required(o.inlineDatum, "\(what) inline_datum"), "\(what) inline_datum")
-            if let hash = o.datumHash { cbor = try LedgerValues.checkedDatum(cbor, hash: hash, "\(what) datum") }
-            datumOption = DatumOption(datum: try PlutusData.fromCBOR(data: cbor))
+            datumOption = try LedgerValues.inlineDatum(cbor, hash: o.datumHash, "\(what) inline_datum")
         case "hash", nil:
             // A row whose fields contradict each other is not one of the two at a guess.
             guard o.inlineDatum == nil else {
@@ -577,8 +576,8 @@ public actor IagonInsightChainContext: ChainContext {
             guard let written = try LedgerValues.output(input, inTransaction: cbor, "Iagon transaction \(txHash)") else {
                 throw CardanoChainError.valueError("\(what) is not in the transaction")
             }
-            try Self.check(utxo.output, inlineDatum: row.inlineDatum, against: written, what)
-            // As written: the list can leave out the script, and a datum's bytes are its hash.
+            try Self.check(utxo.output, against: written, what)
+            // As written: the list can leave out the script.
             if case .data = written.datumOption?.datum { utxo.output.datumOption = written.datumOption }
             utxo.output.script = written.script
             if let hash = row.scriptHash {
@@ -590,18 +589,14 @@ public actor IagonInsightChainContext: ChainContext {
     }
 
     /// Checks the output a list gives against the same output in its transaction.
-    ///
-    /// - Parameter inlineDatum: The listed inline datum in hex. A datum has the hash of the
-    ///   bytes it was written in, which `listed` holds decoded and would write its own way.
     private static func check(
-        _ listed: TransactionOutput, inlineDatum: String?, against written: TransactionOutput, _ what: String
+        _ listed: TransactionOutput, against written: TransactionOutput, _ what: String
     ) throws {
-        func datum(_ output: TransactionOutput, bytes: Data? = nil) throws -> (inline: Bool, hash: DatumHash)? {
+        func datum(_ output: TransactionOutput) throws -> (inline: Bool, hash: DatumHash)? {
             if let hash = output.datumHash { return (false, hash) }
             switch output.datumOption?.datum {
             case .datumHash(let hash): return (false, hash)
             case .data:
-                if let bytes { return (true, try RawPlutusData.fromCBOR(data: bytes).hash()) }
                 return try output.datumOption?.inlineDatumHash().map { (true, $0) }
             case nil: return nil
             }
@@ -611,8 +606,7 @@ public actor IagonInsightChainContext: ChainContext {
         }
         guard listed.address == written.address else { throw differs("address") }
         guard listed.amount == written.amount else { throw differs("amount") }
-        let bytes = try inlineDatum.map { try LedgerValues.hexBytes($0, "\(what) inline_datum") }
-        let (one, other) = (try datum(listed, bytes: bytes), try datum(written))
+        let (one, other) = (try datum(listed), try datum(written))
         guard one?.inline == other?.inline, one?.hash == other?.hash else { throw differs("datum") }
     }
 

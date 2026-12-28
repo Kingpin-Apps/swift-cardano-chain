@@ -850,8 +850,8 @@ public actor YaciDevkitChainContext: ChainContext {
         }
         if let inlineDatum, !inlineDatum.isEmpty {
             let datumData = try LedgerValues.hexBytes(inlineDatum, "Yaci inline datum")
-            let plutusData = try PlutusData.fromCBOR(data: datumData)
-            datumOption = DatumOption(datum: plutusData)
+            let hash = dataHash.flatMap { $0.isEmpty ? nil : $0 }
+            datumOption = try LedgerValues.inlineDatum(datumData, hash: hash, "Yaci inline datum")
         }
 
         var script: ScriptType? = nil

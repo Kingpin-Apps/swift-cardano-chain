@@ -639,9 +639,7 @@ public actor BlockFrostChainContext: ChainContext {
 
                 if let inlineDatum = result.inlineDatum {
                     let datumData = try LedgerValues.hexBytes(inlineDatum, "Blockfrost inline datum")
-                    // Parse as PlutusData first, then wrap in DatumOption
-                    let plutusData = try PlutusData.fromCBOR(data: datumData)
-                    datumOption = DatumOption(datum: plutusData)
+                    datumOption = try LedgerValues.inlineDatum(datumData, hash: result.dataHash, "Blockfrost inline datum")
                 }
                 //                else if let inlineDatum = result.inlineDatum as? [AnyHashable: Any] {
                 //                    let plutusData = try PlutusData.fromDict(inlineDatum)
@@ -737,8 +735,7 @@ public actor BlockFrostChainContext: ChainContext {
 
             if let inlineDatum = result.inlineDatum {
                 let datumData = try LedgerValues.hexBytes(inlineDatum, "Blockfrost inline datum")
-                let plutusData = try PlutusData.fromCBOR(data: datumData)
-                datumOption = DatumOption(datum: plutusData)
+                datumOption = try LedgerValues.inlineDatum(datumData, hash: result.dataHash, "Blockfrost inline datum")
             }
 
             if let referenceScriptHash = result.referenceScriptHash {

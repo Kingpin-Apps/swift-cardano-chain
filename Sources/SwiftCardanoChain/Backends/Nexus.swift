@@ -398,9 +398,8 @@ public actor NexusChainContext: ChainContext {
         var datumHash: DatumHash?
         var datumOption: DatumOption?
         if let inline = row.inlineDatum {
-            var bytes = try LedgerValues.hexBytes(inline, "\(what) inline_datum")
-            if let hash = row.dataHash { bytes = try LedgerValues.checkedDatum(bytes, hash: hash, "\(what) datum") }
-            datumOption = DatumOption(datum: try PlutusData.fromCBOR(data: bytes))
+            let bytes = try LedgerValues.hexBytes(inline, "\(what) inline_datum")
+            datumOption = try LedgerValues.inlineDatum(bytes, hash: row.dataHash, "\(what) inline_datum")
         } else if let hash = row.dataHash {
             datumHash = try LedgerValues.hash(hex: hash, as: DatumHash.self, "\(what) data_hash")
         }
