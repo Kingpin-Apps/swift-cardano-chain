@@ -78,6 +78,7 @@ public actor IagonInsightChainContext: ChainContext {
                 serverURL: try iagonNetwork.url(),
                 transport: URLSessionTransport(),
                 middlewares: [
+                    JSONDepthMiddleware(),
                     RateLimitMiddleware(),
                     HeaderMiddleware(name: .init("Authorization")!, value: "Bearer \(key)"),
                 ]
@@ -393,8 +394,11 @@ public actor IagonInsightChainContext: ChainContext {
     /// gives only as JSON.
     func plutusScript(hash: String) async throws -> ScriptType? {
         let info = try await api.client.getScriptsScriptHash(path: .init(scriptHash: hash))
-        guard case .ok(let ok) = info, let type = try ok.body.json.data?._type else {
-            throw fail("script \(hash)", info)
+        let type: String
+        switch info {
+        case .ok(let ok): type = try LedgerValues.required(ok.body.json.data?._type, "Iagon script \(hash) type")
+        case .notFound: throw fail("script \(hash)", info)
+        default: throw NoAnswer(error: fail("script \(hash)", info))
         }
         let script: ScriptType
         switch type.lowercased() {
@@ -402,8 +406,11 @@ public actor IagonInsightChainContext: ChainContext {
             return nil
         case "plutusv1", "plutusv2", "plutusv3":
             let cborResponse = try await api.client.getScriptsScriptHashCbor(path: .init(scriptHash: hash))
-            guard case .ok(let cborOK) = cborResponse, let hex = try cborOK.body.json.data?.cbor else {
-                throw fail("script \(hash) CBOR", cborResponse)
+            let hex: String
+            switch cborResponse {
+            case .ok(let ok): hex = try LedgerValues.required(ok.body.json.data?.cbor, "Iagon script \(hash) CBOR")
+            case .notFound: throw fail("script \(hash) CBOR", cborResponse)
+            default: throw NoAnswer(error: fail("script \(hash) CBOR", cborResponse))
             }
             let bytes = try LedgerValues.hexBytes(hex, "Iagon script \(hash) CBOR")
             switch type.lowercased() {
@@ -423,7 +430,15 @@ public actor IagonInsightChainContext: ChainContext {
         try await ReferenceScripts.script(
             hash: hash, of: output,
             plutus: { try await plutusScript(hash: hash) },
-            transactionCBOR: { try await transactionCBOR(hash: $0) })
+            transactionCBOR: { try await readTransactionCBOR(hash: $0) },
+            nativeJSON: {
+                let response = try await api.client.getScriptsScriptHashJson(path: .init(scriptHash: hash))
+                switch response {
+                case .ok(let ok): return try LedgerValues.required(ok.body.json.data, "Iagon script \(hash) JSON")
+                case .notFound: throw fail("script \(hash) JSON", response)
+                default: throw NoAnswer(error: fail("script \(hash) JSON", response))
+                }
+            })
     }
 
     /// Every output at `address`.
@@ -431,8 +446,13 @@ public actor IagonInsightChainContext: ChainContext {
     /// A list longer than one page is read as it stood at one slot, so outputs that arrive or
     /// are spent meanwhile do not change it.
     ///
+    /// While the provider answers 429, too many requests, this waits and asks again. When
+    /// that does not help, the context stops waiting for 120 seconds. All calls share this:
+    /// one made in that time throws at its first 429, until a request succeeds.
+    ///
     /// - Throws: ``IncompleteListError`` with the other outputs when a reference script
-    ///   cannot be read, neither by its hash nor from its transaction.
+    ///   cannot be read, neither by its hash nor from its transaction. A request that the
+    ///   provider refuses, with any status but 404, throws that error instead.
     public func utxos(address: Address) async throws -> [UTxO] {
         // An address with many outputs or reference scripts takes many requests.
         try await RateLimitMiddleware.waiting { try await readUTxOs(address: address) }
@@ -552,7 +572,7 @@ public actor IagonInsightChainContext: ChainContext {
             guard let written = try LedgerValues.output(input, inTransaction: cbor, "Iagon transaction \(txHash)") else {
                 throw CardanoChainError.valueError("\(what) is not in the transaction")
             }
-            try Self.check(utxo.output, against: written, what)
+            try Self.check(utxo.output, inlineDatum: row.inlineDatum, against: written, what)
             // As written: the list can leave out the script, and a datum's bytes are its hash.
             if case .data = written.datumOption?.datum { utxo.output.datumOption = written.datumOption }
             utxo.output.script = written.script
@@ -565,12 +585,19 @@ public actor IagonInsightChainContext: ChainContext {
     }
 
     /// Checks the output a list gives against the same output in its transaction.
-    private static func check(_ listed: TransactionOutput, against written: TransactionOutput, _ what: String) throws {
-        func datum(_ output: TransactionOutput) throws -> (inline: Bool, hash: DatumHash)? {
+    ///
+    /// - Parameter inlineDatum: The listed inline datum in hex. A datum has the hash of the
+    ///   bytes it was written in, which `listed` holds decoded and would write its own way.
+    private static func check(
+        _ listed: TransactionOutput, inlineDatum: String?, against written: TransactionOutput, _ what: String
+    ) throws {
+        func datum(_ output: TransactionOutput, bytes: Data? = nil) throws -> (inline: Bool, hash: DatumHash)? {
             if let hash = output.datumHash { return (false, hash) }
             switch output.datumOption?.datum {
             case .datumHash(let hash): return (false, hash)
-            case .data: return try output.datumOption?.inlineDatumHash().map { (true, $0) }
+            case .data:
+                if let bytes { return (true, try RawPlutusData.fromCBOR(data: bytes).hash()) }
+                return try output.datumOption?.inlineDatumHash().map { (true, $0) }
             case nil: return nil
             }
         }
@@ -579,7 +606,8 @@ public actor IagonInsightChainContext: ChainContext {
         }
         guard listed.address == written.address else { throw differs("address") }
         guard listed.amount == written.amount else { throw differs("amount") }
-        let (one, other) = (try datum(listed), try datum(written))
+        let bytes = try inlineDatum.map { try LedgerValues.hexBytes($0, "\(what) inline_datum") }
+        let (one, other) = (try datum(listed, bytes: bytes), try datum(written))
         guard one?.inline == other?.inline, one?.hash == other?.hash else { throw differs("datum") }
     }
 
@@ -609,9 +637,17 @@ public actor IagonInsightChainContext: ChainContext {
     // MARK: - Transactions
 
     public func transactionCBOR(hash: TransactionId) async throws -> Data {
+        try await NoAnswer.unwrapped { try await readTransactionCBOR(hash: hash) }
+    }
+
+    /// ``transactionCBOR(hash:)`` that throws ``NoAnswer`` for a request refused.
+    private func readTransactionCBOR(hash: TransactionId) async throws -> Data {
         let response = try await api.client.getTxsTxHashCbor(path: .init(txHash: hash.payload.toHex))
-        guard case .ok(let ok) = response, let cbor = try ok.body.json.data?.cbor else {
-            throw fail("transaction \(hash) CBOR", response)
+        let cbor: String
+        switch response {
+        case .ok(let ok): cbor = try LedgerValues.required(ok.body.json.data?.cbor, "Iagon transaction \(hash) CBOR")
+        case .notFound: throw fail("transaction \(hash) CBOR", response)
+        default: throw NoAnswer(error: fail("transaction \(hash) CBOR", response))
         }
         return try LedgerValues.hexBytes(cbor, "Iagon transaction \(hash) CBOR")
     }
@@ -763,12 +799,18 @@ public actor IagonInsightChainContext: ChainContext {
         // The deposit is held while a DRep is registered. Iagon also leaves it out for some
         // DReps without saying why, so on its own that is no retirement.
         let status: DRepStatus? = info.deposit != nil ? .registered : active ? nil : .retired
+        // Both are null for a DRep that no stake distribution has yet, such as a new one. An
+        // epoch without its voting power is a reply that lost something.
+        let stake: Coin = info.votingPower == nil && info.votingPowerEpoch == nil
+            ? 0
+            : try LedgerValues.integer(
+                text: LedgerValues.required(info.votingPower, "\(what) voting_power"), "\(what) voting_power")
         return DRepInfo(
             active: active,
             drep: drep,
             anchor: nil,
             deposit: try info.deposit.map { try LedgerValues.integer(text: $0, "\(what) deposit") },
-            stake: try LedgerValues.integer(text: LedgerValues.required(info.votingPower, "\(what) voting_power"), "\(what) voting_power"),
+            stake: stake,
             expiry: try info.activeUntil.map { try $0.checked("\(what) active_until") },
             status: status
         )

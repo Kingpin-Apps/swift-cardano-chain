@@ -21,6 +21,11 @@ struct HeaderMiddleware: ClientMiddleware {
 ///
 /// Only inside ``waiting(_:)``, which the reads that take many requests use. Any
 /// other request gets its 429 back at once.
+///
+/// When a request runs out of attempts, the middleware gives up for ``longestWait``, 120
+/// seconds. That holds for every call of the context, as they share its client: until the
+/// time is over or a request succeeds, each request is sent once, and a new call that meets
+/// a 429 fails with it instead of trying again.
 struct RateLimitMiddleware: ClientMiddleware {
     /// The wait before each new attempt after a 429 that names no time.
     static let delays: [Duration] = [1, 2, 4, 8, 16, 32, 60].map { .seconds($0) }

@@ -90,7 +90,8 @@ For those, use ``NexusChainContext`` or a node-backed context. See <doc:Choosing
 - ``ChainContext/utxos(address:)`` reads a list of more than one page as it stood at one slot,
   so outputs that arrive or are spent meanwhile do not disturb it.
 - Native reference scripts are read from the transaction that carries them, because Iagon gives
-  them only as JSON, which does not keep the bytes their hash covers.
+  them only as JSON, which does not keep the bytes their hash covers. When the transaction is
+  not served, the JSON is used if it gives the right hash.
 - Iagon's DRep route gives the anchor URL but not its hash, so ``DRepInfo/anchor`` is `nil`.
 - Ratios such as execution prices arrive as JSON numbers. They are turned into exact
   fractions from their shortest decimal text, so `0.0000721` becomes `721/10000000`.

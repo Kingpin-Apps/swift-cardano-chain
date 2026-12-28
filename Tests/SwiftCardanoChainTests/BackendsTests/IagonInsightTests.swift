@@ -671,7 +671,7 @@ struct IagonInsightTests {
         #""drep_id":"\#(IagonFixture.drep)","hex":"7bdef7aaf3c925e97ca42d36f119b0469a12cca4a17ecfefc6900350","has_script":false"#
 
     @Test("A DRep record without its stake or activity, or of another DRep, throws", arguments: [
-        drepIdentity + #","active":true,"deposit":"500000000","active_until":690"#,
+        drepIdentity + #","active":true,"deposit":"500000000","voting_power_epoch":671,"active_until":690"#,
         drepIdentity + #","deposit":"500000000","voting_power":"7","active_until":690"#,
         #""active":true,"deposit":"500000000","voting_power":"7""#,
         drepIdentity.replacingOccurrences(of: "7bdef7", with: "7bdef8") + #","active":true,"voting_power":"7""#,

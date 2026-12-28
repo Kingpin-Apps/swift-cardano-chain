@@ -68,6 +68,7 @@ public actor KoiosChainContext: ChainContext {
     private var _protocolParametersEpoch: Int?
     private var _protocolParametersFetch: Task<ProtocolParameters, Error>?
     private let _network: SwiftCardanoCore.Network
+    private let referenceScripts = ReferenceScripts()
 
     /// Rows asked for per request, the most Koios serves.
     static let pageSize = 1000
@@ -322,6 +323,7 @@ public actor KoiosChainContext: ChainContext {
                     serverURL: serverURL,
                     transport: URLSessionTransport(),
                     middlewares: [
+                        JSONDepthMiddleware(),
                         KoiosPagingMiddleware(),
                         HeaderMiddleware(name: .init("Authorization")!, value: api.apiKey.map { "Bearer \($0)" } ?? ""),
                     ]
@@ -499,12 +501,10 @@ public actor KoiosChainContext: ChainContext {
 
     // MARK: - Private Helper Methods
 
-    /// Parse a script from a dictionary (typically from reference_script field)
-    /// - Parameter referenceScript: The `reference_script` field of a Koios UTxO.
-    /// - Returns: A ScriptType object
-    private func getScript(
+    /// The Plutus script of a `reference_script` field, or `nil` when it has a native one.
+    private func plutusScript(
         from referenceScript: Components.Schemas.UtxoInfosPayload.ReferenceScriptPayload
-    ) throws -> ScriptType {
+    ) throws -> ScriptType? {
         guard let scriptType = referenceScript._type else {
             throw CardanoChainError.koiosError("Missing script type")
         }
@@ -523,18 +523,30 @@ public actor KoiosChainContext: ChainContext {
             }
 
         default:
-            // For native scripts, expect a 'value' field with the script JSON
-            guard let value = referenceScript.value else {
-                throw CardanoChainError.koiosError("Missing script value for native script")
-            }
-            let jsonData = try JSONEncoder().encode(value)
-            guard let text = String(data: jsonData, encoding: .utf8) else {
-                throw CardanoChainError.koiosError("Script value is not valid UTF-8 JSON")
-            }
-            // `NativeScript.fromJSON` is the entry point that understands the `{"type": "sig",
-            // …}` shape; decoding the type directly goes through its CBOR representation instead.
-            return .nativeScript(try NativeScript.fromJSON(text))
+            return nil
         }
+    }
+
+    /// The native script of a `reference_script` field.
+    ///
+    /// Koios gives it as JSON in `value`. An unusual encoding has another hash than its JSON
+    /// gives; the transaction that made `output` has the script as it was written.
+    ///
+    /// - Throws: ``UnreadableScript`` when neither gives a script with the hash listed.
+    private func nativeScript(
+        from referenceScript: Components.Schemas.UtxoInfosPayload.ReferenceScriptPayload,
+        of output: TransactionInput
+    ) async throws -> ScriptType {
+        guard let hash = referenceScript.hash else {
+            throw UnreadableScript(hash: "of \(output)", reason: "Koios gives no hash to check it by")
+        }
+        return try await ReferenceScripts.script(
+            hash: hash, of: output,
+            plutus: {
+                try ReferenceScripts.nativeScript(
+                    json: LedgerValues.required(referenceScript.value, "Koios native script value"), hash: hash)
+            },
+            transactionCBOR: { try await readTransactionCBOR(hash: $0) })
     }
 
     // MARK: - ChainContext methods
@@ -546,7 +558,13 @@ public actor KoiosChainContext: ChainContext {
     ///
     /// - Parameter address: The address to get the `UTxO`s for.
     /// - Returns: A list of `UTxO`s.
+    /// - Throws: ``IncompleteListError`` with the other outputs when a native reference
+    ///   script cannot be read.
     public func utxos(address: SwiftCardanoCore.Address) async throws -> [UTxO] {
+        try await DeepStack.run { try await readUTxOs(address: address) }
+    }
+
+    private func readUTxOs(address: SwiftCardanoCore.Address) async throws -> [UTxO] {
         let bech32 = try address.toBech32()
 
         do {
@@ -575,14 +593,36 @@ public actor KoiosChainContext: ChainContext {
             }
             var utxos: [UTxO] = []
 
-            for result in results {
-                let txIn = TransactionInput(
+            let inputs = try results.map { result in
+                TransactionInput(
                     transactionId: try TransactionId(
                         from: .string(try LedgerValues.required(result.txHash, "Koios UTxO tx_hash"))
                     ),
                     index: try LedgerValues.integer(
                         LedgerValues.required(result.txIndex, "Koios UTxO tx_index"), "Koios output index")
                 )
+            }
+            let plutus = try results.map { try $0.referenceScript.flatMap { try plutusScript(from: $0) } }
+            /// What a native script is read under; one without a hash is of its output alone.
+            func key(_ row: Int) -> String? {
+                guard plutus[row] == nil, let script = results[row].referenceScript else { return nil }
+                return script.hash ?? "\(inputs[row])"
+            }
+            let carriers = Dictionary(
+                results.indices.compactMap { row in key(row).map { ($0, row) } }, uniquingKeysWith: { first, _ in first })
+            let scripts = try await referenceScripts.readAll(Array(carriers.keys)) { key in
+                let row = try LedgerValues.required(carriers[key], "output of script \(key)")
+                return try await self.nativeScript(
+                    from: LedgerValues.required(results[row].referenceScript, "script \(key)"), of: inputs[row])
+            }
+            var unreadable: [UnreadableItem] = []
+
+            for (row, (result, txIn)) in zip(results, inputs).enumerated() {
+                let scriptKey = key(row)
+                if let failure = scriptKey.flatMap({ scripts.unreadable[$0] }) {
+                    unreadable.append(UnreadableItem(id: "\(txIn)", reason: failure.description))
+                    continue
+                }
 
                 var lovelaceAmount: UInt64? = nil
                 var multiAssets = MultiAsset([:])
@@ -619,7 +659,7 @@ public actor KoiosChainContext: ChainContext {
 
                 var datumHash: DatumHash? = nil
                 var datumOption: DatumOption? = nil
-                var script: ScriptType? = nil
+                var script = plutus[row]
 
                 if let datumHashValue = result.datumHash, result.inlineDatum == nil {
                     datumHash = try LedgerValues.hash(hex: datumHashValue, as: DatumHash.self, "Koios DatumHash")
@@ -632,8 +672,8 @@ public actor KoiosChainContext: ChainContext {
                     datumOption = DatumOption(datum: plutusData)
                 }
 
-                if let referenceScript = result.referenceScript {
-                    script = try getScript(from: referenceScript)
+                if let scriptKey {
+                    script = try LedgerValues.required(scripts.scripts[scriptKey], "Koios reference script \(scriptKey)")
                 }
 
                 let address = try Address(
@@ -649,7 +689,12 @@ public actor KoiosChainContext: ChainContext {
                 utxos.append(UTxO(input: txIn, output: txOut))
             }
 
+            guard unreadable.isEmpty else {
+                throw IncompleteListError(list: "Koios UTxOs of \(bech32)", readable: utxos, unreadable: unreadable)
+            }
             return utxos
+        } catch let error as IncompleteListError<UTxO> {
+            throw error
         } catch {
             throw CardanoChainError.koiosError("Failed to get UTxOs: \(error)")
         }
@@ -663,6 +708,10 @@ public actor KoiosChainContext: ChainContext {
     ///   so `isSpent` is accurate when a result is returned.
     /// - Throws: `CardanoChainError.koiosError` if the query fails.
     public func utxo(input: TransactionInput) async throws -> (UTxO, isSpent: Bool)? {
+        try await DeepStack.run { try await readUTxO(input: input) }
+    }
+
+    private func readUTxO(input: TransactionInput) async throws -> (UTxO, isSpent: Bool)? {
         let txRef = input.description  // "<txhash>#<index>"
 
         let response = try await api.client.utxoInfo(
@@ -746,7 +795,11 @@ public actor KoiosChainContext: ChainContext {
             }
 
             if let referenceScript = result.referenceScript {
-                script = try getScript(from: referenceScript)
+                if let plutus = try plutusScript(from: referenceScript) {
+                    script = plutus
+                } else {
+                    script = try await NoAnswer.unwrapped { try await nativeScript(from: referenceScript, of: txIn) }
+                }
             }
 
             let address = try Address(from: .string(addressStr))
@@ -1691,16 +1744,22 @@ public actor KoiosChainContext: ChainContext {
 extension KoiosChainContext {
     /// The bytes of a transaction on chain, from `tx_cbor`.
     public func transactionCBOR(hash: TransactionId) async throws -> Data {
+        try await NoAnswer.unwrapped { try await readTransactionCBOR(hash: hash) }
+    }
+
+    /// ``transactionCBOR(hash:)`` that throws ``NoAnswer`` for a request refused.
+    private func readTransactionCBOR(hash: TransactionId) async throws -> Data {
         let response = try await api.client.txCbor(
             Operations.TxCbor.Input(
                 body: .json(.init(_txHashes: [hash.payload.toHex]))
             )
         )
         let results: [Components.Schemas.TxCborPayload]
-        do {
-            results = try response.ok.body.json
-        } catch {
-            throw CardanoChainError.koiosError("Failed to get transaction \(hash): \(response)")
+        switch response {
+        case .ok(let ok): results = try ok.body.json
+        case .notFound: throw CardanoChainError.koiosError("Transaction \(hash) not found: \(response)")
+        default:
+            throw NoAnswer(error: .koiosError("Failed to get transaction \(hash): \(response)"))
         }
         guard let cbor = results.first?.cbor else {
             throw CardanoChainError.koiosError("Transaction \(hash) not found")

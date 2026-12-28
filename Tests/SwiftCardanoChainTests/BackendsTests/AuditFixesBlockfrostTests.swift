@@ -675,6 +675,7 @@ struct BlockfrostUnregisteredStakeTests {
             switch operation {
             case "get/addresses/{address}/utxos": json(rows)
             case "get/txs/{hash}/cbor": json(#"{"cbor": "\#(cbor ?? "84a0")"}"#)
+            case "get/scripts/{script_hash}/json": json(#"{"json": \#(ScriptCarrier.unusual[0].json)}"#)
             default: nil
             }
         }

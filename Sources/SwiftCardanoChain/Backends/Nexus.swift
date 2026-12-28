@@ -1,6 +1,7 @@
 import BigInt
 import Foundation
 import OpenAPIRuntime
+import OpenAPIURLSession
 import SwiftCardanoCore
 import SwiftCardanoNetwork
 import SwiftNexusAPI
@@ -73,7 +74,18 @@ public actor NexusChainContext: ChainContext {
             apiKey, environmentVariable: environmentVariable ?? nexusNetwork.defaultEnvironmentVariable,
             provider: "Nexus")
         self.network = network
-        self.api = try Nexus(network: nexusNetwork, apiKey: key, environmentVariable: nil, client: client)
+        self.api = try Nexus(
+            network: nexusNetwork, apiKey: key, environmentVariable: nil,
+            // The client Nexus would make, with a limit on how deep its replies nest.
+            client: client ?? SwiftNexusAPI.Client(
+                serverURL: try nexusNetwork.url(),
+                transport: URLSessionTransport(),
+                middlewares: [
+                    JSONDepthMiddleware(), HeaderMiddleware(name: .init("X-Api-Key")!, value: key),
+                    SubmitResponseMiddleware(),
+                ]
+            )
+        )
     }
 
     // MARK: - Helpers
@@ -299,6 +311,10 @@ public actor NexusChainContext: ChainContext {
     /// A list that names an output twice is refused, but one that lost an output that way
     /// cannot be told from a complete one.
     public func utxos(address: Address) async throws -> [UTxO] {
+        try await DeepStack.run { try await readUTxOs(address: address) }
+    }
+
+    private func readUTxOs(address: Address) async throws -> [UTxO] {
         let bech32 = try address.toBech32()
         let rows = try await allPages("UTxOs of \(bech32)") { page, pageSize in
             let response = try await api.client.getUtxosByAddress(
@@ -336,6 +352,10 @@ public actor NexusChainContext: ChainContext {
 
     /// The output `input` names, and whether a later transaction spent it.
     public func utxo(input: TransactionInput) async throws -> (UTxO, isSpent: Bool)? {
+        try await DeepStack.run { try await readUTxO(input: input) }
+    }
+
+    private func readUTxO(input: TransactionInput) async throws -> (UTxO, isSpent: Bool)? {
         let txHash = input.transactionId.payload.toHex
         let index = try LedgerValues.integer(input.index, as: Int32.self, "output index")
         let response = try await api.client.getUtxos(
@@ -470,19 +490,32 @@ public actor NexusChainContext: ChainContext {
         guard case .ok(let ok) = response else { throw fail("account \(bech32)", response) }
         let account = try ok.body.json
         try LedgerValues.sameAddress(account.stakeAddress, as: address, "Nexus account stakeAddress")
-        return [
-            StakeAddressInfo(
-                // Nexus's `active` says whether the account delegates to a pool.
-                active: try LedgerValues.required(account.registered, "Nexus account registered"),
-                activeEpoch: try account.activeEpoch.map { try $0.checked("Nexus activeEpoch") },
-                address: bech32,
-                rewardAccountBalance: try LedgerValues.integer(
-                    text: LedgerValues.required(account.withdrawableAmount, "Nexus withdrawableAmount"),
-                    "Nexus withdrawableAmount"),
-                stakeDelegation: try account.poolId.map { try PoolOperator(from: $0) },
-                voteDelegation: try account.drepId.map { try DRep(from: $0) }
-            )
-        ]
+        let info = StakeAddressInfo(
+            // Nexus's `active` says whether the account delegates to a pool.
+            active: account.registered ?? false,
+            activeEpoch: try account.activeEpoch.map { try $0.checked("Nexus activeEpoch") },
+            address: bech32,
+            rewardAccountBalance: try LedgerValues.integer(
+                text: LedgerValues.required(account.withdrawableAmount, "Nexus withdrawableAmount"),
+                "Nexus withdrawableAmount"),
+            stakeDelegation: try account.poolId.map { try PoolOperator(from: $0) },
+            voteDelegation: try account.drepId.map { try DRep(from: $0) }
+        )
+        // Null when the provider behind Nexus cannot tell.
+        return [account.registered == nil ? try Self.withoutActive(info) : info]
+    }
+
+    /// `info` with `active` unknown, which only the decoder of `StakeAddressInfo` can make it.
+    private static func withoutActive(_ info: StakeAddressInfo) throws -> StakeAddressInfo {
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(info)) as? [String: Any]
+        let known = json?.filter { $0.key != "active" } ?? [:]
+        let result = try JSONDecoder().decode(
+            StakeAddressInfo.self, from: JSONSerialization.data(withJSONObject: known))
+        // That decoder leaves out a delegation it cannot read.
+        guard result.stakeDelegation == info.stakeDelegation, result.voteDelegation == info.voteDelegation else {
+            throw CardanoChainError.valueError("Nexus account \(info.address): the delegation cannot be carried over")
+        }
+        return result
     }
 
     /// Nexus's pool list, in one request: without a page number it sends every pool, so none

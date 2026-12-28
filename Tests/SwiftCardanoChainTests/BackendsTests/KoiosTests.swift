@@ -196,7 +196,8 @@ struct KoiosChainContextTests {
     @Test("Test a native reference script is resolved")
     func testNativeReferenceScript() async throws {
         let keyHash = "646d1b3ac94568a422b687db6c47acdf849f1674982ae4f9a494be43"
-        let scriptHash = "33333333333333333333333333333333333333333333333333333333"
+        // The hash of that `sig` script.
+        let scriptHash = "eb44b315526c70154d74f5cf6268f640253c59a2a08d85ee25c8bde4"
         let chainContext = try await KoiosChainContext(
             network: .preview,
             client: Client(

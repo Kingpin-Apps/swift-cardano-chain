@@ -248,15 +248,14 @@ struct AuditFixesYaciTests {
 
     @Test("A native script is accepted only under its own hash")
     func nativeScriptHashCheck() throws {
-        let script = try YaciDevkitChainContext.nativeScript(
-            json: YaciMockData.nativeScriptJSON, expectedHash: YaciMockData.nativeScriptHash.uppercased())
+        let json = try JSONDecoder().decode(LedgerJSON.self, from: Data(YaciMockData.nativeScriptJSON.utf8))
+        let script = try ReferenceScripts.nativeScript(json: json, hash: YaciMockData.nativeScriptHash.uppercased())
         guard case .nativeScript = script else {
             Issue.record("Expected a native script")
             return
         }
         #expect(throws: CardanoChainError.self) {
-            _ = try YaciDevkitChainContext.nativeScript(
-                json: YaciMockData.nativeScriptJSON, expectedHash: String(repeating: "ab", count: 28))
+            _ = try ReferenceScripts.nativeScript(json: json, hash: String(repeating: "ab", count: 28))
         }
     }
 

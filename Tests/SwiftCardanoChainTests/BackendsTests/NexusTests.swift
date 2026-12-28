@@ -560,6 +560,20 @@ struct NexusTests {
         #expect(try await context.utxo(input: try input)?.0.output.amount.coin == 2_000_000)
     }
 
+    // Swift runs tests on threads of 512 KiB, on which decoding 200 levels does not fit.
+    @Test("A datum's JSON of any depth beside its bytes does not end the process", arguments: [2, 200, 1000, 5000])
+    func deepDatum(_ levels: Int) async throws {
+        let json = String(repeating: #"{"list":["#, count: levels / 2) + String(repeating: "]}", count: levels / 2)
+        let (context, _) = try await context([
+            Ops.GetUtxos.id: Self.inputRow(
+                Self.amounts("2000000", "42"), #","inline_datum":"d87980","inline_datum_json":\#(json)"#)])
+        if levels <= 200 {
+            #expect(try await context.utxo(input: try input)?.0.output.datumOption != nil)
+        } else {
+            await #expect(throws: (any Error).self) { _ = try await context.utxo(input: try input) }
+        }
+    }
+
     @Test("utxo(input:) refuses an inline datum that is not the one hashed", arguments: [("182a", false), ("d87980", true)])
     func inlineDatumHash(_ datum: String, _ matches: Bool) async throws {
         let (context, _) = try await context([
@@ -604,11 +618,12 @@ struct NexusTests {
 
     // MARK: Accounts, pools and DReps
 
-    @Test("An account is active while it is registered, whether or not it delegates", arguments: [
+    @Test("An account is active while it is registered, whether or not it delegates, if that is known", arguments: [
         (#""active":false,"registered":true"#, true), (#""active":null,"registered":true"#, true),
         (#""active":true,"registered":true"#, true), (#""active":false,"registered":false"#, false),
+        (#""active":true,"registered":null"#, nil),
     ])
-    func registeredAccount(_ flags: String, _ active: Bool) async throws {
+    func registeredAccount(_ flags: String, _ active: Bool?) async throws {
         let (context, _) = try await context([
             Ops.GetAccountInformation.id: .json(
                 #"{\#(flags),"withdrawableAmount":"7","stakeAddress":"\#(NexusFixture.stake)"}"#)])
@@ -617,9 +632,28 @@ struct NexusTests {
         #expect(info.first?.rewardAccountBalance == 7)
     }
 
-    @Test("An account without its balance or registration, or another account, throws", arguments: [
+    @Test("An account whose registration is not known keeps everything else")
+    func unknownRegistration() async throws {
+        func info(_ registered: String) async throws -> StakeAddressInfo {
+            let (context, _) = try await context([
+                Ops.GetAccountInformation.id: .json(#"""
+                    {"registered":\#(registered),"withdrawableAmount":"9007199254740993","activeEpoch":300,
+                     "stakeAddress":"\#(NexusFixture.stake)","poolId":"\#(NexusFixture.pool)",
+                     "drepId":"drep1kqhhkv66a0egfw7uyz7u8dv7fcvr4ck0c3ad9k9urx3yzhefup0"}
+                    """#)])
+            return try #require(
+                try await context.stakeAddressInfo(address: try Address(from: .string(NexusFixture.stake))).first)
+        }
+        let (unknown, known) = (try await info("null"), try await info("true"))
+        #expect(unknown.active == nil && known.active == true)
+        #expect(unknown.stakeDelegation != nil && unknown.stakeDelegation == known.stakeDelegation)
+        #expect(unknown.voteDelegation != nil && unknown.voteDelegation == known.voteDelegation)
+        #expect(unknown.rewardAccountBalance == 9_007_199_254_740_993 && unknown.activeEpoch == 300)
+        #expect(unknown.address == known.address)
+    }
+
+    @Test("An account without its balance, or another account, throws", arguments: [
         #""registered":true,"rewardsSum":"9000000","withdrawalsSum":"0","stakeAddress":"\#(NexusFixture.stake)""#,
-        #""active":true,"withdrawableAmount":"7","stakeAddress":"\#(NexusFixture.stake)""#,
         #""registered":true,"withdrawableAmount":"999","stakeAddress":"stake_test1upw8urwa89h677fdp8dwcu5lsdc0jf0m5gsjf4qvdu09ehqycx365""#,
         #""registered":true,"withdrawableAmount":"999""#,
     ])

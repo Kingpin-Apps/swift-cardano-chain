@@ -11,6 +11,30 @@ struct UnreadableScript: Error, CustomStringConvertible, LocalizedError {
     var errorDescription: String? { description }
 }
 
+/// A request that a provider refused or failed: any status other than 200 and 404.
+///
+/// It says nothing about the script asked for, and the next request would meet the same.
+/// So it ends the read of a whole list, which throws ``error``.
+struct NoAnswer: Error {
+    let error: CardanoChainError
+
+    /// `error`, as what the status of the reply makes of it: only a 404 is an answer.
+    static func refusal(status: Int, _ error: CardanoChainError) -> any Error {
+        status == 404 ? error : NoAnswer(error: error)
+    }
+
+    /// Runs `operation`, throwing the error for the caller of this package in place of this one.
+    static func unwrapped<T>(
+        isolation: isolated (any Actor)? = #isolation, _ operation: () async throws -> T
+    ) async throws -> T {
+        do {
+            return try await operation()
+        } catch let refused as NoAnswer {
+            throw refused.error
+        }
+    }
+}
+
 /// Reference scripts read by hash, each one once and several at a time.
 ///
 /// Some providers name a UTxO's script only by its hash, so an address with many
@@ -61,23 +85,25 @@ actor ReferenceScripts {
                 return (hash, .failure(error))
             }
         }
-        try await withThrowingTaskGroup(of: (String, Result<ScriptType, UnreadableScript>).self) { group in
-            var left = missing.makeIterator()
-            for _ in 0..<Self.workers {
-                guard let hash = left.next() else { break }
-                group.addTask { try await attempt(hash) }
-            }
-            while let (hash, result) = try await group.next() {
-                switch result {
-                case .success(let script):
-                    found[hash] = script
-                    // Kept at once, so a failure elsewhere does not lose it.
-                    keep(script, hash)
-                case .failure(let error):
-                    unreadable[hash] = error
+        try await NoAnswer.unwrapped {
+            try await withThrowingTaskGroup(of: (String, Result<ScriptType, UnreadableScript>).self) { group in
+                var left = missing.makeIterator()
+                for _ in 0..<Self.workers {
+                    guard let hash = left.next() else { break }
+                    group.addTask { try await attempt(hash) }
                 }
-                if let next = left.next() {
-                    group.addTask { try await attempt(next) }
+                while let (hash, result) = try await group.next() {
+                    switch result {
+                    case .success(let script):
+                        found[hash] = script
+                        // Kept at once, so a failure elsewhere does not lose it.
+                        keep(script, hash)
+                    case .failure(let error):
+                        unreadable[hash] = error
+                    }
+                    if let next = left.next() {
+                        group.addTask { try await attempt(next) }
+                    }
                 }
             }
         }
@@ -95,26 +121,31 @@ actor ReferenceScripts {
     ///
     /// A script's hash covers the bytes it was written in. A Plutus script's bytes come from
     /// the provider's script routes. For a native script those give only JSON, which does
-    /// not keep the bytes, so an unusual encoding has another hash there. Nor is it safe to
-    /// read: whoever wrote the script chose how deep it nests, and a decoder that calls
-    /// itself for every level runs out of stack. A native script is therefore read from the
-    /// CBOR of the transaction that made the output.
+    /// not keep the bytes, so an unusual encoding has another hash there. A native script is
+    /// therefore read from the CBOR of the transaction that made the output. Not every
+    /// server has that; the JSON is then enough for a script written the usual way.
     ///
     /// - Parameters:
     ///   - plutus: Reads a Plutus script from the script routes, checked against `hash`;
     ///     `nil` for a native script. When it fails, the transaction is read too.
     ///   - transactionCBOR: The bytes of the transaction with a given id.
-    /// - Throws: ``UnreadableScript`` when neither gives a script with that hash. A request
+    ///   - nativeJSON: Reads a native script's JSON, for when `plutus` returned `nil`.
+    /// - Throws: ``UnreadableScript`` when none gives a script with that hash. A request
     ///   that got no answer throws as it is: that says nothing about the script.
     static func script(
         hash: String, of output: TransactionInput,
         isolation: isolated (any Actor)? = #isolation,
         plutus: () async throws -> ScriptType?,
-        transactionCBOR: (TransactionId) async throws -> Data
+        transactionCBOR: (TransactionId) async throws -> Data,
+        nativeJSON: () async throws -> any Encodable = {
+            throw CardanoChainError.valueError("the provider has none")
+        }
     ) async throws -> ScriptType {
         var failure = ""
+        var isNative = false
         do {
             if let script = try await plutus() { return script }
+            isNative = true
         } catch where !gotNoAnswer(error) {
             failure = "\(error); "
         }
@@ -126,13 +157,37 @@ actor ReferenceScripts {
             }
             return try LedgerValues.checkedScript(script, hash: hash, "script of \(output)")
         } catch where !gotNoAnswer(error) {
-            throw UnreadableScript(hash: hash, reason: "\(failure)in its transaction: \(error)")
+            failure += "in its transaction: \(error)"
+        }
+        guard isNative else { throw UnreadableScript(hash: hash, reason: failure) }
+        do {
+            return try await DeepStack.run {
+                try nativeScript(json: await nativeJSON(), hash: hash)
+            }
+        } catch where !gotNoAnswer(error) {
+            throw UnreadableScript(hash: hash, reason: "\(failure); from its JSON: \(error)")
         }
     }
 
-    /// Whether `error` is a request that was cancelled or never answered.
+    /// The native script `json` describes, when written the usual way it has that `hash`.
+    static func nativeScript(json: any Encodable, hash: String) throws -> ScriptType {
+        // `NativeScript.fromJSON` is the entry point that understands the `{"type": "sig", …}`
+        // shape; decoding the type directly goes through its CBOR representation instead.
+        let text = String(decoding: try JSONEncoder().encode(json), as: UTF8.self)
+        // Read back from its bytes, which it then keeps. Writing them takes a call for every
+        // level, and the thread that hashes the script later can have less room than this one.
+        let script = try NativeScript.fromCBOR(data: NativeScript.fromJSON(text).toCBORData())
+        return try LedgerValues.checkedScript(.nativeScript(script), hash: hash, "native script")
+    }
+
+    /// Whether `error` is a request that was cancelled, never answered, or refused.
     static func gotNoAnswer(_ error: any Error) -> Bool {
+        if let failed = error as? ClientError {
+            // The body of a refusal is often not the JSON the API's document promises, and
+            // then the client throws here with the reply, or with none when there was none.
+            guard let status = failed.response?.status.code, status == 200 || status == 404 else { return true }
+        }
         let cause = (error as? ClientError)?.underlyingError ?? error
-        return cause is CancellationError || cause is URLError
+        return cause is CancellationError || cause is URLError || cause is NoAnswer
     }
 }

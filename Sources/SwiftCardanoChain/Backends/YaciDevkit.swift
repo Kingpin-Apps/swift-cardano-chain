@@ -1,6 +1,7 @@
 import BigInt
 import Foundation
 import OpenAPIRuntime
+import OpenAPIURLSession
 import SwiftCardanoCore
 import SwiftCardanoNetwork
 import SwiftYaciAPI
@@ -136,7 +137,16 @@ public actor YaciDevkitChainContext: ChainContext {
         }
 
         do {
-            self.api = try Yaci(basePath: basePath, client: client)
+            var api = try Yaci(basePath: basePath, client: client)
+            if client == nil {
+                // The same client, with a limit on how deep its replies nest.
+                api = try Yaci(
+                    basePath: basePath,
+                    client: SwiftYaciAPI.Client(
+                        serverURL: api.baseURL, transport: URLSessionTransport(),
+                        middlewares: [JSONDepthMiddleware()]))
+            }
+            self.api = api
         } catch let error as YaciAPIError {
             throw CardanoChainError.invalidArgument(error.description)
         }
@@ -165,10 +175,15 @@ public actor YaciDevkitChainContext: ChainContext {
     // MARK: - Error handling
 
     /// Run one generated-client call, mapping its failures onto ``CardanoChainError``.
+    ///
+    /// A cancellation and a connection that failed are thrown as they are: they say nothing
+    /// about what was asked for.
     private func perform<T>(_ what: String, _ body: () async throws -> T) async throws -> T {
         do {
             return try await body()
         } catch let error as CardanoChainError {
+            throw error
+        } catch where ReferenceScripts.gotNoAnswer(error) {
             throw error
         } catch {
             throw CardanoChainError.yaciDevkitError("Failed to \(what): \(error)")
@@ -676,6 +691,10 @@ public actor YaciDevkitChainContext: ChainContext {
     /// - Throws: ``IncompleteListError`` with the other outputs when a reference script
     ///   cannot be read.
     public func utxos(address: Address) async throws -> [UTxO] {
+        try await NoAnswer.unwrapped { try await readUTxOs(address: address) }
+    }
+
+    private func readUTxOs(address: Address) async throws -> [UTxO] {
         let bech32 = try address.toBech32()
         let rows = try await addressUtxos(bech32)
 
@@ -736,6 +755,10 @@ public actor YaciDevkitChainContext: ChainContext {
     /// - Returns: The UTxO and whether it has been spent, or `nil` if Yaci has not indexed it.
     ///   Yaci retains spent outputs, so unlike a live-UTxO-set backend this can return `true`.
     public func utxo(input: TransactionInput) async throws -> (UTxO, isSpent: Bool)? {
+        try await NoAnswer.unwrapped { try await readUTxO(input: input) }
+    }
+
+    private func readUTxO(input: TransactionInput) async throws -> (UTxO, isSpent: Bool)? {
         let txHash = input.transactionId.payload.toHex
         let index = Int32(input.index)
 
@@ -849,19 +872,17 @@ public actor YaciDevkitChainContext: ChainContext {
     // MARK: - Scripts
 
     private func getScript(scriptHash: String) async throws -> ScriptType {
-        let info = try await perform("get script \(scriptHash)") {
-            try await api.client.getScriptByHash(path: .init(scriptHash: scriptHash)).ok.body.json
+        let what = "get script \(scriptHash)"
+        let info = try await perform(what) {
+            switch try await api.client.getScriptByHash(path: .init(scriptHash: scriptHash)) {
+            case .ok(let ok): return try ok.body.json
+            case .undocumented(let status, let reply): throw await Self.refusal(what, status, reply)
+            }
         }
 
         switch info._type {
         case .plutusV1, .plutusV2, .plutusV3:
-            let cbor = try await perform("get the CBOR of script \(scriptHash)") {
-                try await api.client.getScriptCborByHash(path: .init(scriptHash: scriptHash)).ok.body.json
-            }
-            guard let hex = cbor.cbor, !hex.isEmpty else {
-                throw CardanoChainError.yaciDevkitError("Script \(scriptHash) has no CBOR")
-            }
-            let bytes = try LedgerValues.hexBytes(hex, "Yaci script \(scriptHash) CBOR")
+            let bytes = try await scriptCBOR(scriptHash)
             return try Self.plutusScript(
                 type: info._type?.rawValue ?? "", bytes: bytes, expectedHash: scriptHash
             )
@@ -880,41 +901,46 @@ public actor YaciDevkitChainContext: ChainContext {
 
     /// A native script from the store's CBOR route, the form its hash covers.
     private func nativeScriptFromCBOR(_ scriptHash: String) async throws -> ScriptType {
-        let reply = try await perform("get the CBOR of script \(scriptHash)") {
-            try await api.client.getScriptCborByHash(path: .init(scriptHash: scriptHash)).ok.body.json
-        }
-        let what = "Yaci script \(scriptHash)"
-        let bytes = try LedgerValues.hexBytes(LedgerValues.required(reply.cbor, "\(what) CBOR"), "\(what) CBOR")
+        let bytes = try await scriptCBOR(scriptHash)
         return try LedgerValues.checkedScript(
             .nativeScript(try NativeScript.fromCBOR(data: bytes)), hash: scriptHash, "Yaci native script")
+    }
+
+    /// What the store's CBOR route has for a script.
+    private func scriptCBOR(_ scriptHash: String) async throws -> Data {
+        let what = "get the CBOR of script \(scriptHash)"
+        let reply = try await perform(what) {
+            switch try await api.client.getScriptCborByHash(path: .init(scriptHash: scriptHash)) {
+            case .ok(let ok): return try ok.body.json
+            case .undocumented(let status, let reply): throw await Self.refusal(what, status, reply)
+            }
+        }
+        guard let hex = reply.cbor, !hex.isEmpty else {
+            throw CardanoChainError.yaciDevkitError("Script \(scriptHash) has no CBOR")
+        }
+        return try LedgerValues.hexBytes(hex, "Yaci script \(scriptHash) CBOR")
+    }
+
+    /// The error for a script request that Yaci answered with `status`.
+    private static func refusal(_ what: String, _ status: Int, _ reply: UndocumentedPayload) async -> any Error {
+        NoAnswer.refusal(
+            status: status, .yaciDevkitError("Failed to \(what): HTTP \(status): \(await text(of: reply))"))
     }
 
     /// A native script from its JSON, for a store without its CBOR. JSON does not keep how
     /// the script was written, so an unusual encoding gives another hash and throws.
     private func nativeScriptFromJSON(_ scriptHash: String) async throws -> ScriptType {
-        let json = try await perform("get the JSON of script \(scriptHash)") {
-            try await api.client.getScriptJsonByHash(path: .init(scriptHash: scriptHash)).ok.body.json
+        let what = "get the JSON of script \(scriptHash)"
+        return try await DeepStack.run {
+            let reply = try await perform(what) {
+                switch try await api.client.getScriptJsonByHash(path: .init(scriptHash: scriptHash)) {
+                case .ok(let ok): return try ok.body.json
+                case .undocumented(let status, let reply): throw await Self.refusal(what, status, reply)
+                }
+            }
+            return try ReferenceScripts.nativeScript(
+                json: LedgerValues.required(reply.json, "Yaci script \(scriptHash) JSON"), hash: scriptHash)
         }
-        guard let node = json.json,
-            let data = try? JSONEncoder().encode(node),
-            let text = String(data: data, encoding: .utf8)
-        else {
-            throw CardanoChainError.yaciDevkitError("Script \(scriptHash) has no JSON")
-        }
-        // `NativeScript.fromJSON` is the entry point that understands the `{"type": "sig", …}`
-        // shape; decoding the type directly goes through its CBOR representation instead.
-        return try Self.nativeScript(json: text, expectedHash: scriptHash)
-    }
-
-    /// Build a native script from its JSON, checking that it hashes to `expectedHash`.
-    static func nativeScript(json text: String, expectedHash: String) throws -> ScriptType {
-        let script = ScriptType.nativeScript(try NativeScript.fromJSON(text))
-        let actual = try SwiftCardanoCore.scriptHash(script: script).payload.toHex.lowercased()
-        guard actual == expectedHash.lowercased() else {
-            throw CardanoChainError.valueError(
-                "Yaci native script \(expectedHash) hashes to \(actual), not the requested hash.")
-        }
-        return script
     }
 
     /// Build a Plutus script whose hash matches `expectedHash`, unwrapping one CBOR byte-string

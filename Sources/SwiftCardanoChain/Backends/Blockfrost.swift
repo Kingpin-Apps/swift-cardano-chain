@@ -266,7 +266,10 @@ public actor BlockFrostChainContext: ChainContext {
                 client: Client(
                     serverURL: serverURL,
                     transport: URLSessionTransport(),
-                    middlewares: [RateLimitMiddleware(), HeaderMiddleware(name: .projectId, value: api.projectId)]
+                    middlewares: [
+                        JSONDepthMiddleware(), RateLimitMiddleware(),
+                        HeaderMiddleware(name: .projectId, value: api.projectId),
+                    ]
                 )
             )
         }
@@ -484,86 +487,50 @@ public actor BlockFrostChainContext: ChainContext {
         try await ReferenceScripts.script(
             hash: hash, of: output,
             plutus: { try await getPlutusScript(scriptHash: hash) },
-            transactionCBOR: { try await transactionCBOR(hash: $0) })
+            transactionCBOR: { try await readTransactionCBOR(hash: $0) },
+            nativeJSON: {
+                let response = try await api.client.getScriptsScriptHashJson(path: .init(scriptHash: hash))
+                let what = "script \(hash) JSON"
+                switch response {
+                case .ok(let ok): return try LedgerValues.required(ok.body.json.json, "Blockfrost \(what)")
+                case .notFound: throw failure(what, response)
+                default: throw NoAnswer(error: failure(what, response))
+                }
+            })
+    }
+
+    private func failure(_ what: String, _ response: Any) -> CardanoChainError {
+        .blockfrostError("Failed to get \(what): \(response)")
     }
 
     /// A Plutus script by its hash. `nil` for a native one, which Blockfrost gives only as JSON.
     private func getPlutusScript(scriptHash: String) async throws -> ScriptType? {
-        let scriptInfo = try await api.client.getScriptsScriptHash(
-            Operations.GetScriptsScriptHash
-                .Input(
-                    path: Operations.GetScriptsScriptHash.Input
-                        .Path(scriptHash: scriptHash)
-                )
-        )
-
-        let scriptType: Components.Schemas.Script._TypePayload
-        do {
-            let script = try scriptInfo.ok.body.json
-            scriptType = script._type
-        } catch {
-            throw CardanoChainError.blockfrostError(
-                "Failed to get scriptInfo info: \(scriptInfo)")
+        let response = try await api.client.getScriptsScriptHash(path: .init(scriptHash: scriptHash))
+        let type: Components.Schemas.Script._TypePayload
+        switch response {
+        case .ok(let ok): type = try ok.body.json._type
+        case .notFound: throw failure("script \(scriptHash)", response)
+        default: throw NoAnswer(error: failure("script \(scriptHash)", response))
         }
+        if type == .timelock { return nil }
 
-        switch scriptType {
+        let what = "script \(scriptHash) CBOR"
+        let cborResponse = try await api.client.getScriptsScriptHashCbor(path: .init(scriptHash: scriptHash))
+        let bytes: Data
+        switch cborResponse {
+        case .ok(let ok):
+            bytes = try LedgerValues.hexBytes(
+                LedgerValues.required(ok.body.json.cbor, "Blockfrost \(what)"), "Blockfrost \(what)")
+        case .notFound: throw failure(what, cborResponse)
+        default: throw NoAnswer(error: failure(what, cborResponse))
+        }
+        switch type {
         case .plutusV1:
-            let scriptCBOR = try await api.client.getScriptsScriptHashCbor(
-                Operations.GetScriptsScriptHashCbor
-                    .Input(
-                        path: Operations.GetScriptsScriptHashCbor.Input
-                            .Path(scriptHash: scriptHash)
-                    )
-            )
-            do {
-                let cbor = try LedgerValues.required(scriptCBOR.ok.body.json.cbor, "Blockfrost script cbor")
-                let v1script = PlutusV1Script(data: try LedgerValues.hexBytes(cbor, "Blockfrost script cbor"))
-                return try tryFixScript(
-                    hash: scriptHash,
-                    script: .plutusV1Script(v1script)
-                ).toScriptType
-            } catch {
-                throw CardanoChainError.blockfrostError(
-                    "Failed to get scriptCBOR: \(scriptCBOR)")
-            }
+            return try tryFixScript(hash: scriptHash, script: .plutusV1Script(PlutusV1Script(data: bytes))).toScriptType
         case .plutusV2:
-            let scriptCBOR = try await api.client.getScriptsScriptHashCbor(
-                Operations.GetScriptsScriptHashCbor
-                    .Input(
-                        path: Operations.GetScriptsScriptHashCbor.Input
-                            .Path(scriptHash: scriptHash)
-                    )
-            )
-            do {
-                let cbor = try LedgerValues.required(scriptCBOR.ok.body.json.cbor, "Blockfrost script cbor")
-                let v1script = PlutusV2Script(data: try LedgerValues.hexBytes(cbor, "Blockfrost script cbor"))
-                return try tryFixScript(
-                    hash: scriptHash,
-                    script: .plutusV2Script(v1script)
-                ).toScriptType
-            } catch {
-                throw CardanoChainError.blockfrostError(
-                    "Failed to get scriptCBOR: \(scriptCBOR)")
-            }
+            return try tryFixScript(hash: scriptHash, script: .plutusV2Script(PlutusV2Script(data: bytes))).toScriptType
         case .plutusV3:
-            let scriptCBOR = try await api.client.getScriptsScriptHashCbor(
-                Operations.GetScriptsScriptHashCbor
-                    .Input(
-                        path: Operations.GetScriptsScriptHashCbor.Input
-                            .Path(scriptHash: scriptHash)
-                    )
-            )
-            do {
-                let cbor = try LedgerValues.required(scriptCBOR.ok.body.json.cbor, "Blockfrost script cbor")
-                let v1script = PlutusV3Script(data: try LedgerValues.hexBytes(cbor, "Blockfrost script cbor"))
-                return try tryFixScript(
-                    hash: scriptHash,
-                    script: .plutusV3Script(v1script)
-                ).toScriptType
-            } catch {
-                throw CardanoChainError.blockfrostError(
-                    "Failed to get scriptCBOR: \(scriptCBOR)")
-            }
+            return try tryFixScript(hash: scriptHash, script: .plutusV3Script(PlutusV3Script(data: bytes))).toScriptType
         case .timelock:
             return nil
         }
@@ -576,7 +543,12 @@ public actor BlockFrostChainContext: ChainContext {
     /// - Returns: A list of `UTxO`s. Empty for an address that has never been on chain
     ///   (Blockfrost answers 404 for those).
     /// - Throws: ``IncompleteListError`` with the other outputs when a reference script
-    ///   cannot be read, neither by its hash nor from its transaction.
+    ///   cannot be read, neither by its hash nor from its transaction. A request that the
+    ///   provider refuses, with any status but 404, throws that error instead.
+    ///
+    /// While the provider answers 429, too many requests, this waits and asks again. When
+    /// that does not help, the context stops waiting for 120 seconds. All calls share this:
+    /// one made in that time throws at its first 429, until a request succeeds.
     ///
     /// Blockfrost lists the outputs in pages of 100 and does not say how many there are.
     /// An output that arrives or is spent while a longer list is read moves the rows after
@@ -1904,13 +1876,20 @@ public actor BlockFrostChainContext: ChainContext {
 extension BlockFrostChainContext {
     /// The bytes of a transaction on chain, from `/txs/{hash}/cbor`.
     public func transactionCBOR(hash: TransactionId) async throws -> Data {
+        try await NoAnswer.unwrapped { try await readTransactionCBOR(hash: hash) }
+    }
+
+    /// ``transactionCBOR(hash:)`` that throws ``NoAnswer`` for a request refused.
+    private func readTransactionCBOR(hash: TransactionId) async throws -> Data {
         let response = try await api.client.getTxsHashCbor(
             Operations.GetTxsHashCbor.Input(path: .init(hash: hash.payload.toHex))
         )
-        guard case .ok(let ok) = response else {
-            throw CardanoChainError.blockfrostError("Transaction \(hash) not found: \(response)")
+        let cbor: String
+        switch response {
+        case .ok(let ok): cbor = try ok.body.json.cbor
+        case .notFound: throw CardanoChainError.blockfrostError("Transaction \(hash) not found: \(response)")
+        default: throw NoAnswer(error: failure("transaction \(hash)", response))
         }
-        let cbor = try ok.body.json.cbor
         return try LedgerValues.hexBytes(cbor, "Blockfrost transaction \(hash) CBOR")
     }
 }
