@@ -152,7 +152,7 @@ let nexus = try await NexusChainContext(apiKey: "nxs_...", network: .mainnet)
   epoch. Votes are the latest per voter. Committee hot credentials are `nil`, and a hot-key
   lookup matches only a member's current key. The DRep distribution leaves out retired DReps and
   the always-abstain and always-no-confidence entries. The SPO distribution reads every pool ever
-  registered, 100 per request. `govActionsAll` makes a few hundred requests on mainnet.
+  registered, in one reply. `govActionsAll` makes a few hundred requests on mainnet.
 
 Both contexts read a governance action's body, deposit, return account and anchor from the
 transaction that proposed it, not from the provider's JSON. The DocC guides *Using

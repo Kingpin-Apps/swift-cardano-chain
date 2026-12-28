@@ -64,7 +64,7 @@ op run --env-file ~/.secrets.env -- swift run my-tool
 | ``ChainContext/govActionsAll()`` | Every proposal Nexus has indexed, with its votes |
 | ``ChainContext/committeeState()`` and both ``ChainContext/committeeMemberInfo(cold:)`` lookups | The committee route |
 | ``ChainContext/drepStakeDistribution()`` | Governance DRep search, every page |
-| ``ChainContext/spoStakeDistribution()`` | Pool list, every page |
+| ``ChainContext/spoStakeDistribution()`` | Pool list |
 
 Nexus has no route for these, so they throw ``CardanoChainError/notImplemented(_:)``:
 
@@ -81,7 +81,8 @@ Nexus has no route for these, so they throw ``CardanoChainError/notImplemented(_
 - Votes are one per voter: the latest. Nexus does not list a voter's earlier votes.
 - ``ChainContext/govActionsAll()`` makes two requests or more per action, a few hundred on
   mainnet. If Nexus cannot serve one action's votes, the whole call throws rather than return
-  that action with no votes. Since 2026-12-08 this happens on preprod: Nexus answers 503 or 504
+  that action with no votes. When Nexus answers but an action cannot be read, it throws
+  ``IncompleteListError``, which carries every other action. Since 2026-12-08 this happens on preprod: Nexus answers 503 or 504
   for the votes of `0e6f88b3…#0` at any page size, so `govActionsAll()` fails there until
   Nexus fixes it. ``ChainContext/govActionVotes(govActionID:)`` works for the other preprod actions checked.
 - Nexus lists each committee member's hot key hashes without saying whether they are keys or
@@ -96,14 +97,18 @@ Nexus has no route for these, so they throw ``CardanoChainError/notImplemented(_
 - ``ChainContext/drepStakeDistribution()`` uses Nexus's governance DRep search, not its DRep
   list. The DRep list is empty on preprod, and on mainnet it uses an undocumented field.
 - ``ChainContext/spoStakeDistribution()`` gives each pool's active stake and leaves out pools
-  with none. Nexus's pool list holds every pool ever registered, more than 6,000 on mainnet, so
-  it takes a request per 100 pools.
+  with none. Nexus's pool list holds every pool ever registered, more than 6,000 on mainnet, and
+  comes in one reply.
 - ``ChainContext/stakePools()`` leaves out retired pools.
 - Ratios such as execution prices arrive as JSON numbers. They are turned into exact
   fractions from their shortest decimal text, so `0.0000721` becomes `721/10000000`.
 - Lists are read 100 rows per request, to at most 1,000 pages. A longer list is refused, not
   cut short: the context throws ``CardanoChainError/operationError(_:)`` rather than return
-  part of it.
+  part of it. A list shorter than the total Nexus gives with it throws too. The UTxOs of an
+  address have no total: when outputs arrive or are spent while a list of more than 100 is
+  read, one can be missing without a sign of it.
+- A reply without its amount, balance, status or script flag throws
+  ``CardanoChainError/valueError(_:)``, and so does a reply about something else than was asked.
 
 ## Not Yet Tested Live
 

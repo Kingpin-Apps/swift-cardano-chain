@@ -88,15 +88,24 @@ public actor NexusChainContext: ChainContext {
     }
 
     /// Every row of a page-numbered list (pages count from 1), until a short page.
+    ///
+    /// - Parameter fetch: Reads one page, and the number of rows Nexus says the whole list
+    ///   has, for the lists it gives one for. Fewer rows than that throw.
     private func allPages<T>(
         _ what: String,
-        _ fetch: (_ page: Int32, _ pageSize: Int32) async throws -> [T]
+        _ fetch: (_ page: Int32, _ pageSize: Int32) async throws -> (rows: [T], total: Int64?)
     ) async throws -> [T] {
         var rows: [T] = []
         for page in 1...max(maxPages, 1) {
-            let batch = try await fetch(Int32(page), Int32(Self.pageSize))
+            let (batch, total) = try await fetch(Int32(page), Int32(Self.pageSize))
             rows.append(contentsOf: batch)
-            if batch.count < Self.pageSize { return rows }
+            if batch.count < Self.pageSize {
+                if let total, Int64(rows.count) < total {
+                    throw CardanoChainError.operationError(
+                        "Nexus \(what): the list ended after \(rows.count) of \(total) rows")
+                }
+                return rows
+            }
         }
         throw CardanoChainError.operationError(
             "Nexus \(what): more than \(maxPages) pages of \(Self.pageSize); refusing to return a partial list")
@@ -174,14 +183,21 @@ public actor NexusChainContext: ChainContext {
     public func protocolParameters() async throws -> ProtocolParameters {
         let current = try await epoch()
         if let cached = _protocolParameters, cached.epoch == current { return cached.value }
-        let value = try await queryProtocolParameters()
+        let value = try await protocolParameters(epoch: current)
         _protocolParameters = (current, value)
         return value
     }
 
     /// The current protocol parameters, without the cache.
     public func queryProtocolParameters() async throws -> ProtocolParameters {
-        let response = try await api.client.getLatestEpochParameters(query: .init(network: net()))
+        try await protocolParameters(epoch: try await epoch())
+    }
+
+    /// The protocol parameters of one epoch. Nexus also has a route for the latest ones, but
+    /// its reply does not say which epoch they are of, and it can be minutes behind.
+    private func protocolParameters(epoch: Int) async throws -> ProtocolParameters {
+        let response = try await api.client.getEpochParams(
+            query: .init(network: net(), epochNo: try epoch.checked("Nexus epoch")))
         guard case .ok(let ok) = response else { throw fail("protocol parameters", response) }
         let p = try ok.body.json
         func unit(_ value: Double?, _ field: String) throws -> UnitInterval {
@@ -276,26 +292,46 @@ public actor NexusChainContext: ChainContext {
 
     // MARK: - UTxOs
 
+    /// Every output at `address`.
+    ///
+    /// Nexus lists the outputs in pages of 100 and does not say how many there are. An
+    /// output that arrives or is spent while a longer list is read moves the rows after it.
+    /// A list that names an output twice is refused, but one that lost an output that way
+    /// cannot be told from a complete one.
     public func utxos(address: Address) async throws -> [UTxO] {
         let bech32 = try address.toBech32()
         let rows = try await allPages("UTxOs of \(bech32)") { page, pageSize in
             let response = try await api.client.getUtxosByAddress(
                 path: .init(address: bech32), query: .init(network: net(), page: page, pageSize: pageSize))
             guard case .ok(let ok) = response else { throw fail("UTxOs of \(bech32)", response) }
-            return try ok.body.json
+            return (try ok.body.json, nil)
         }
-        return try rows.map { row in
+        let utxos = try rows.map { row in
             let txHash = try LedgerValues.required(row.txHash, "Nexus UTxO txHash")
             let index = try LedgerValues.required(row.txIndex, "Nexus UTxO txIndex")
             let what = "Nexus UTxO \(txHash)#\(index)"
             // `cborHex` is the whole `[input, output]` pair as the ledger encodes it.
             let utxo = try UTxO.fromCBOR(data: LedgerValues.hexBytes(
                 LedgerValues.required(row.cborHex, "\(what) cborHex"), "\(what) cborHex"))
-            guard utxo.input.transactionId.payload.toHex == txHash.lowercased(), Int32(utxo.input.index) == index else {
-                throw CardanoChainError.valueError("\(what): cborHex is for \(utxo.input)")
+            try LedgerValues.sameOutput(txHash: txHash, index: index, as: utxo.input, "\(what) cborHex")
+            try LedgerValues.same(
+                Self.address(of: utxo.output, askedFor: address), as: address, "\(what) address")
+            guard row.spent != true else {
+                throw CardanoChainError.valueError("\(what) is listed as unspent and marked spent")
             }
             return utxo
         }
+        try LedgerValues.unrepeated(utxos.map(\.input), "Nexus UTxOs of \(bech32)")
+        return utxos
+    }
+
+    /// The address of `output` to compare with the one asked for: its stake address when
+    /// that is what was asked for, whose outputs have payment parts of their own.
+    private static func address(of output: TransactionOutput, askedFor requested: Address) throws -> Address {
+        guard requested.byronAddress == nil, requested.paymentPart == nil, output.address.stakingPart != nil else {
+            return output.address
+        }
+        return try Address(paymentPart: nil, stakingPart: output.address.stakingPart, network: output.address.network)
     }
 
     /// The output `input` names, and whether a later transaction spent it.
@@ -306,16 +342,19 @@ public actor NexusChainContext: ChainContext {
             query: .init(network: net()), body: .json([.init(txHash: txHash, outputIndex: index)]))
         if case .notFound = response { return nil }
         guard case .ok(let ok) = response else { throw fail("UTxO \(txHash)#\(index)", response) }
-        guard let row = try ok.body.json.first(where: { $0.txHash == txHash && $0.outputIndex == index }) else {
-            return nil
-        }
+        let rows = try ok.body.json
         let what = "Nexus UTxO \(txHash)#\(index)"
+        // No row at all is an output Nexus does not have. A row for another one is not an answer.
+        guard let row = rows.first(where: { $0.txHash?.lowercased() == txHash && $0.outputIndex == index })
+            ?? rows.first
+        else { return nil }
+        try LedgerValues.sameOutput(txHash: row.txHash, index: row.outputIndex, as: input, what)
 
-        var coin = BigInt(0)
+        var coin: BigInt?
         var multiAsset = MultiAsset([:])
-        for amount in row.amounts ?? [] {
+        for amount in try LedgerValues.required(row.amounts, "\(what) amounts") {
             let unit = try LedgerValues.required(amount.unit, "\(what) amount unit")
-            let quantity = try LedgerValues.bigInt(
+            let quantity = try LedgerValues.outputQuantity(
                 text: LedgerValues.required(amount.quantity, "\(what) \(unit) quantity"), "\(what) \(unit) quantity")
             if unit == "lovelace" {
                 coin = quantity
@@ -325,12 +364,18 @@ public actor NexusChainContext: ChainContext {
             if multiAsset[policyId] == nil { multiAsset[policyId] = Asset([:]) }
             multiAsset[policyId]?[assetName] = quantity
         }
+        let lovelace = try LedgerValues.required(coin, "\(what) lovelace")
+        // Nexus also gives the ada amount on its own.
+        if let amount = row.lovelaceAmount, BigInt(amount) != lovelace {
+            throw CardanoChainError.valueError("\(what): lovelace_amount \(amount) is not the \(lovelace) in amounts")
+        }
 
         var datumHash: DatumHash?
         var datumOption: DatumOption?
         if let inline = row.inlineDatum {
-            datumOption = DatumOption(datum: try PlutusData.fromCBOR(
-                data: LedgerValues.hexBytes(inline, "\(what) inline_datum")))
+            var bytes = try LedgerValues.hexBytes(inline, "\(what) inline_datum")
+            if let hash = row.dataHash { bytes = try LedgerValues.checkedDatum(bytes, hash: hash, "\(what) datum") }
+            datumOption = DatumOption(datum: try PlutusData.fromCBOR(data: bytes))
         } else if let hash = row.dataHash {
             datumHash = try LedgerValues.hash(hex: hash, as: DatumHash.self, "\(what) data_hash")
         }
@@ -344,7 +389,7 @@ public actor NexusChainContext: ChainContext {
             input: input,
             output: TransactionOutput(
                 address: try Address(from: .string(LedgerValues.required(row.ownerAddr, "\(what) owner_addr"))),
-                amount: Value(coin: coin, multiAsset: multiAsset),
+                amount: Value(coin: lovelace, multiAsset: multiAsset),
                 datumHash: datumHash,
                 datumOption: datumOption,
                 script: script
@@ -369,11 +414,7 @@ public actor NexusChainContext: ChainContext {
         case "plutusv3": script = .plutusV3Script(PlutusV3Script(data: bytes))
         default: throw CardanoChainError.valueError("\(what) has unknown type \(type)")
         }
-        let actual = try SwiftCardanoCore.scriptHash(script: script).payload.toHex
-        guard actual == hash.lowercased() else {
-            throw CardanoChainError.valueError("Nexus script hashes to \(actual), not the requested \(hash)")
-        }
-        return script
+        return try LedgerValues.checkedScript(script, hash: hash, "Nexus script")
     }
 
     // MARK: - Transactions
@@ -408,18 +449,16 @@ public actor NexusChainContext: ChainContext {
         guard case .ok(let ok) = response else {
             throw CardanoChainError.transactionFailed("Nexus evaluation failed: \(response)")
         }
-        var units: [String: ExecutionUnits] = [:]
-        for entry in try ok.body.json {
-            let what = "Nexus evaluation"
-            let key = try LedgerValues.redeemerKey(
-                purpose: LedgerValues.required(entry.redeemerTag, "\(what) redeemerTag"),
-                index: LedgerValues.required(entry.index, "\(what) index"), what)
-            units[key] = ExecutionUnits(
-                mem: try LedgerValues.required(entry.exUnits?.mem, "\(what) mem").checked("\(what) mem"),
-                steps: try LedgerValues.required(entry.exUnits?.steps, "\(what) steps").checked("\(what) steps")
-            )
-        }
-        return units
+        let what = "Nexus evaluation"
+        return try LedgerValues.completeEvaluation(
+            ok.body.json.map { entry in
+                let key = try LedgerValues.redeemerKey(
+                    purpose: LedgerValues.required(entry.redeemerTag, "\(what) redeemerTag"),
+                    index: LedgerValues.required(entry.index, "\(what) index"), what)
+                return (key, try LedgerValues.executionUnits(
+                    mem: entry.exUnits?.mem, steps: entry.exUnits?.steps, "\(what) \(key)"))
+            },
+            of: cbor, what)
     }
 
     // MARK: - Stake
@@ -430,27 +469,35 @@ public actor NexusChainContext: ChainContext {
             path: .init(stakeAddress: bech32), query: .init(network: net()))
         guard case .ok(let ok) = response else { throw fail("account \(bech32)", response) }
         let account = try ok.body.json
+        try LedgerValues.sameAddress(account.stakeAddress, as: address, "Nexus account stakeAddress")
         return [
             StakeAddressInfo(
-                active: try LedgerValues.required(account.active, "Nexus account active"),
+                // Nexus's `active` says whether the account delegates to a pool.
+                active: try LedgerValues.required(account.registered, "Nexus account registered"),
                 activeEpoch: try account.activeEpoch.map { try $0.checked("Nexus activeEpoch") },
-                address: account.stakeAddress ?? bech32,
+                address: bech32,
                 rewardAccountBalance: try LedgerValues.integer(
-                    text: account.withdrawableAmount ?? "0", "Nexus withdrawableAmount"),
+                    text: LedgerValues.required(account.withdrawableAmount, "Nexus withdrawableAmount"),
+                    "Nexus withdrawableAmount"),
                 stakeDelegation: try account.poolId.map { try PoolOperator(from: $0) },
                 voteDelegation: try account.drepId.map { try DRep(from: $0) }
             )
         ]
     }
 
+    /// Nexus's pool list, in one request: without a page number it sends every pool, so none
+    /// moves from one page to another in between.
+    private func pools() async throws -> [Components.Schemas.PoolDto] {
+        let response = try await api.client.getPools(query: .init(network: net()))
+        guard case .ok(let ok) = response else { throw fail("stake pools", response) }
+        let rows = try ok.body.json
+        try LedgerValues.unrepeated(rows.compactMap(\.poolIdBech32), "Nexus stake pools")
+        return rows
+    }
+
     public func stakePools() async throws -> [PoolOperator] {
-        let rows = try await allPages("stake pools") { page, pageSize in
-            let response = try await api.client.getPools(query: .init(network: net(), page: page, pageSize: pageSize))
-            guard case .ok(let ok) = response else { throw fail("stake pools", response) }
-            return try ok.body.json
-        }
-        return try rows
-            .filter { ($0.poolStatus ?? "").lowercased() != "retired" }
+        try await pools()
+            .filter { try LedgerValues.required($0.poolStatus, "Nexus poolStatus").lowercased() != "retired" }
             .map { try PoolOperator(from: LedgerValues.required($0.poolIdBech32, "Nexus poolIdBech32")) }
     }
 
@@ -463,27 +510,24 @@ public actor NexusChainContext: ChainContext {
         guard case .ok(let ok) = response else { throw fail("pool \(poolId)", response) }
         let pool = try ok.body.json
         let what = "Nexus pool \(poolId)"
+        try LedgerValues.samePool(pool.poolIdBech32 ?? pool.poolIdHex, as: poolId, "\(what) id")
 
         var metadata: PoolMetadata?
         if pool.metaUrl != nil || pool.metaHash != nil {
             let url = try LedgerValues.url(LedgerValues.required(pool.metaUrl, "\(what) metaUrl"), "\(what) metaUrl")
-            let hash = PoolMetadataHash(payload: try LedgerValues.hash32(
-                hex: Self.hex(LedgerValues.required(pool.metaHash, "\(what) metaHash")), "\(what) metaHash"))
-            do {
-                metadata = try await PoolMetadata.fetch(url: url, poolMetadataHash: hash)
-            } catch where !strict {
-                metadata = try PoolMetadata(url: url, poolMetadataHash: hash)
-            }
+            let hash = try LedgerValues.poolMetadataHash(
+                hex: Self.hex(LedgerValues.required(pool.metaHash, "\(what) metaHash")), "\(what) metaHash")
+            metadata = try await PoolMetadataDownload.metadata(url: url, hash: hash, strict: strict)
         }
 
-        let relays = try (pool.relays ?? []).map { relay in
+        let relays = try LedgerValues.required(pool.relays, "\(what) relays").map { relay in
             try LedgerValues.relay(
                 port: relay.port.map(Int.init), ipv4: relay.ipv4, ipv6: relay.ipv6,
                 dnsName: relay.dns, srvName: nil, "\(what) relay")
         }
 
         let rewardAccount = try Address(from: .string(LedgerValues.required(pool.rewardAddr, "\(what) rewardAddr")))
-        let owners: [VerificationKeyHash] = try (pool.owners ?? []).map { owner in
+        let owners: [VerificationKeyHash] = try LedgerValues.required(pool.owners, "\(what) owners").map { owner in
             let address = try Address(from: .string(owner))
             guard case .verificationKeyHash(let vkh) = address.stakingPart else {
                 throw CardanoChainError.valueError("\(what) owner \(owner) is not a key stake address")
@@ -513,10 +557,11 @@ public actor NexusChainContext: ChainContext {
                 ? .retiring(epoch: retiring.checked("\(what) retiringEpoch"))
                 : .retired
         } else {
-            switch (pool.poolStatus ?? "").lowercased() {
+            switch pool.poolStatus?.lowercased() {
             case "registration", "registered", "update", "active": status = .registered
             case "retired", "retirement": status = .retired
-            default: status = nil
+            case nil: status = nil
+            case let other?: throw CardanoChainError.valueError("\(what) has unknown status \(other)")
             }
         }
         return StakePoolInfo(
@@ -539,31 +584,51 @@ public actor NexusChainContext: ChainContext {
         guard case .ok(let ok) = response else { throw fail("DRep \(drepId)", response) }
         let info = try ok.body.json
         let what = "Nexus DRep \(drepId)"
-        let status = (info.status ?? "").uppercased()
+        try LedgerValues.same(
+            info.drepId.map { try DRep(from: $0).credential }, as: drep.credential, "\(what) drepId")
+        let state = try LedgerValues.required(info.status, "\(what) status").uppercased()
+        let status: DRepStatus
+        switch state {
+        // An inactive DRep is registered but has not voted for a while.
+        case "ACTIVE", "INACTIVE": status = .registered
+        case "RETIRED": status = .retired
+        default: throw CardanoChainError.valueError("\(what) has unknown status \(state)")
+        }
         return DRepInfo(
-            active: info.active ?? (status == "ACTIVE"),
+            active: info.active ?? (state == "ACTIVE"),
             drep: drep,
             anchor: try LedgerValues.optionalAnchor(
                 url: info.metaUrl, hash: info.metaHash.map(Self.hex), "\(what) anchor"),
             deposit: try info.deposit.map { try LedgerValues.integer($0, "\(what) deposit") },
-            stake: try LedgerValues.integer(info.votingPower ?? 0, "\(what) votingPower"),
+            stake: try LedgerValues.integer(
+                LedgerValues.required(info.votingPower, "\(what) votingPower"), "\(what) votingPower"),
             expiry: try info.expiresEpochNo.map { try $0.checked("\(what) expiresEpochNo") },
-            status: status == "RETIRED" ? .retired : .registered
+            status: status
         )
+    }
+
+    /// Every row of Nexus's proposal list.
+    private func proposals() async throws -> [Components.Schemas.GovProposalDto] {
+        let what = "governance proposals"
+        let rows = try await allPages(what) { page, pageSize in
+            let response = try await api.client.getProposals(
+                query: .init(network: net(), page: page, pageSize: pageSize))
+            guard case .ok(let ok) = response else { throw fail(what, response) }
+            let body = try ok.body.json
+            return (try LedgerValues.required(body.items, "Nexus \(what) items"), body.total)
+        }
+        try LedgerValues.unrepeated(
+            rows.map { "\($0.txHash?.lowercased() ?? "?")#\($0.index ?? -1)" }, "Nexus \(what)")
+        return rows
     }
 
     public func openGovActions() async throws -> [OpenGovAction] {
         let epoch = try LedgerValues.integer(try await self.epoch(), as: UInt64.self, "current epoch")
-        let rows = try await allPages("governance proposals") { page, pageSize in
-            let response = try await api.client.getProposals(
-                query: .init(network: net(), page: page, pageSize: pageSize))
-            guard case .ok(let ok) = response else { throw fail("governance proposals", response) }
-            return try ok.body.json.items ?? []
-        }
+        let rows = try await proposals()
         return try rows.compactMap { p in
             let what = "Nexus proposal \(p.govActionId ?? p.txHash ?? "?")"
             let expiresAfter: UInt64? = try p.expiresEpoch.map { try $0.checked("\(what) expiresEpoch") }
-            guard (p.status ?? "").uppercased() == "LIVE",
+            guard try Self.reportedStatus(p.status, what) == nil,
                   OpenGovAction.isOpen(expiresAfter: expiresAfter, in: epoch)
             else { return nil }
             return OpenGovAction(
@@ -586,15 +651,17 @@ public actor NexusChainContext: ChainContext {
     }
 
     /// The status Nexus reports, which comes without the epoch it was reached.
-    /// `LIVE` is an open action.
-    static func reportedStatus(_ status: String?) throws -> GovActionStatus? {
-        switch (status ?? "LIVE").uppercased() {
+    /// `nil` is an open action, so a reply without a status throws.
+    static func reportedStatus(_ status: String?, _ what: @autoclosure () -> String) throws -> GovActionStatus? {
+        let what = what()
+        let status = try LedgerValues.required(status, "\(what) status")
+        return switch status.uppercased() {
         case "LIVE", "ACTIVE": nil
         case "RATIFIED": .ratified
         case "ENACTED": .enacted
         case "DROPPED": .dropped
         case "EXPIRED": .expired
-        default: throw CardanoChainError.valueError("Unknown Nexus governance action status \(status ?? "")")
+        default: throw CardanoChainError.valueError("\(what) has unknown status \(status)")
         }
     }
 
@@ -617,7 +684,13 @@ public actor NexusChainContext: ChainContext {
             throw CardanoChainError.valueError("Governance action \(Self.pathID(id)) not found")
         }
         guard case .ok(let ok) = response else { throw fail("governance action \(Self.pathID(id))", response) }
-        return try ok.body.json
+        let detail = try ok.body.json
+        let what = "Nexus governance action \(Self.pathID(id))"
+        try LedgerValues.same(
+            detail.txHash.map { try LedgerValues.hash(hex: $0, as: TransactionId.self, "\(what) txHash") },
+            as: id.transactionID, "\(what) txHash")
+        try LedgerValues.same(detail.index.map(Int64.init), as: Int64(id.govActionIndex), "\(what) index")
+        return detail
     }
 
     /// The votes on an action, one per voter. Nexus lists each voter's
@@ -631,7 +704,8 @@ public actor NexusChainContext: ChainContext {
                 path: .init(govActionId: Self.pathID(id)),
                 query: .init(network: net(), page: page, pageSize: pageSize))
             guard case .ok(let ok) = response else { throw fail("votes on \(Self.pathID(id))", response) }
-            return try ok.body.json.items ?? []
+            let body = try ok.body.json
+            return (try LedgerValues.required(body.items, "\(what) items"), body.total)
         }
 
         var committee: [CommitteeVote] = []
@@ -663,18 +737,18 @@ public actor NexusChainContext: ChainContext {
             default: throw CardanoChainError.valueError("\(what): unknown vote \(row.vote ?? "nil")")
             }
             let hash = try LedgerValues.required(row.voterHash, "\(what) voterHash")
-            let isScript = row.hasScript ?? false
+            // A stake pool's vote needs no such flag: its voter is always a key.
+            func credential() throws -> CredentialType {
+                try LedgerValues.credential(
+                    isScript: LedgerValues.required(row.hasScript, "\(what) hasScript"), hex: hash, "\(what) voterHash")
+            }
 
             switch (row.voterRole ?? "").lowercased() {
             case "constitutionalcommittee":
-                let credential = CommitteeHotCredential(credential: isScript
-                    ? .scriptHash(try LedgerValues.hash(hex: hash, as: ScriptHash.self, "\(what) voterHash"))
-                    : .verificationKeyHash(try LedgerValues.hash(hex: hash, as: VerificationKeyHash.self, "\(what) voterHash")))
+                let credential = CommitteeHotCredential(credential: try credential())
                 cast(credential, .init(credential: credential, vote: vote), into: &committee, index: &committeeIndex)
             case "drep":
-                let credential = DRepCredential(credential: isScript
-                    ? .scriptHash(try LedgerValues.hash(hex: hash, as: ScriptHash.self, "\(what) voterHash"))
-                    : .verificationKeyHash(try LedgerValues.hash(hex: hash, as: VerificationKeyHash.self, "\(what) voterHash")))
+                let credential = DRepCredential(credential: try credential())
                 cast(credential, .init(credential: credential, vote: vote), into: &dRep, index: &dRepIndex)
             case "spo":
                 let pool = try PoolOperator(from: LedgerValues.required(row.voterId, "\(what) voterId"))
@@ -704,7 +778,7 @@ public actor NexusChainContext: ChainContext {
             anchor: procedure.anchor,
             proposedIn: try submittedEpoch.map { try $0.checked("\(what) submittedEpoch") },
             expiresAfter: try expiresEpoch.map { try $0.checked("\(what) expiresEpoch") },
-            reportedStatus: try Self.reportedStatus(status)
+            reportedStatus: try Self.reportedStatus(status, what)
         )
     }
 
@@ -721,7 +795,7 @@ public actor NexusChainContext: ChainContext {
             govAction: procedure.govAction,
             proposedIn: try detail.submittedEpoch.map { try $0.checked("\(what) submittedEpoch") },
             expiresAfter: try detail.expiresEpoch.map { try $0.checked("\(what) expiresEpoch") },
-            reportedStatus: try Self.reportedStatus(detail.status)
+            reportedStatus: try Self.reportedStatus(detail.status, what)
         )
     }
 
@@ -736,35 +810,45 @@ public actor NexusChainContext: ChainContext {
     /// Every governance action ever proposed, oldest first, with its votes.
     /// That is the list, then each action's transaction and votes: two
     /// requests or more per action.
+    ///
+    /// - Throws: ``IncompleteListError`` with every other action when what Nexus gives for
+    ///   one cannot be read, such as a proposal that does not decode.
     public func govActionsAll() async throws -> [GovActionVotes] {
-        let rows = try await allPages("governance proposals") { page, pageSize in
-            let response = try await api.client.getProposals(
-                query: .init(network: net(), page: page, pageSize: pageSize))
-            guard case .ok(let ok) = response else { throw fail("governance proposals", response) }
-            return try ok.body.json.items ?? []
-        }
+        let rows = try await proposals()
         var cache: [TransactionId: Data] = [:]
         var results: [(slot: Int64, index: Int32, votes: GovActionVotes)] = []
+        var unreadable: [UnreadableItem] = []
         for row in rows {
             let what = "Nexus proposal \(row.govActionId ?? row.txHash ?? "?")"
             let id = GovActionID(
                 transactionID: try LedgerValues.hash(
                     hex: LedgerValues.required(row.txHash, "\(what) txHash"), as: TransactionId.self, "\(what) txHash"),
                 govActionIndex: try LedgerValues.required(row.index, "\(what) index").checked("\(what) index"))
-            let votes = try await votes(
-                id, status: row.status, submittedEpoch: row.submittedEpoch, expiresEpoch: row.expiresEpoch,
-                cache: &cache)
-            results.append((row.slot ?? 0, row.index ?? 0, votes))
+            do {
+                let votes = try await votes(
+                    id, status: row.status, submittedEpoch: row.submittedEpoch, expiresEpoch: row.expiresEpoch,
+                    cache: &cache)
+                results.append((row.slot ?? 0, row.index ?? 0, votes))
+            } catch CardanoChainError.valueError(let reason) {
+                // What was sent for this action cannot be read. A request that failed is
+                // another error, and ends the call.
+                unreadable.append(UnreadableItem(id: Self.pathID(id), reason: reason ?? "not readable"))
+            }
         }
-        return results.sorted { ($0.slot, $0.index) < ($1.slot, $1.index) }.map(\.votes)
+        let actions = results.sorted { ($0.slot, $0.index) < ($1.slot, $1.index) }.map(\.votes)
+        guard unreadable.isEmpty else {
+            throw IncompleteListError(list: "Nexus governance actions", readable: actions, unreadable: unreadable)
+        }
+        return actions
     }
 
     // MARK: - Constitutional committee
 
-    private func committee() async throws -> Components.Schemas.CommitteeDto {
+    private func committee() async throws -> (reply: Components.Schemas.CommitteeDto, members: [Components.Schemas.CommitteeMemberDto]) {
         let response = try await api.client.getCommittee(query: .init(network: net()))
         guard case .ok(let ok) = response else { throw fail("committee", response) }
-        return try ok.body.json
+        let reply = try ok.body.json
+        return (reply, try LedgerValues.required(reply.members, "Nexus committee members"))
     }
 
     private static func coldCredential(
@@ -796,9 +880,9 @@ public actor NexusChainContext: ChainContext {
     /// `nil`. A member's status comes from its term: Nexus does not report
     /// resignations.
     public func committeeState() async throws -> CommitteeStateInfo {
-        let committee = try await committee()
+        let (committee, listed) = try await committee()
         let epoch = try await epoch()
-        let members = try (committee.members ?? []).map { member in
+        let members = try listed.map { member in
             let what = "Nexus committee member \(member.hash ?? "?")"
             let expiration: EpochNumber? = try member.expiredEpoch.map { try $0.checked("\(what) expiredEpoch") }
             return CommitteeStateInfo.Member(
@@ -822,7 +906,7 @@ public actor NexusChainContext: ChainContext {
     public func committeeMemberInfo(cold: CommitteeColdCredential) async throws -> CommitteeMemberInfo {
         let committee = try await committee()
         let epoch = try await epoch()
-        for member in committee.members ?? [] {
+        for member in committee.members {
             let what = "Nexus committee member \(member.hash ?? "?")"
             guard try Self.coldCredential(member, what) == cold else { continue }
             let expiration: EpochNumber? = try member.expiredEpoch.map { try $0.checked("\(what) expiredEpoch") }
@@ -839,7 +923,7 @@ public actor NexusChainContext: ChainContext {
         let committee = try await committee()
         let epoch = try await epoch()
         let hex = hot.credential.payload.toHex.lowercased()
-        for member in committee.members ?? [] where member.hotHashes?.last?.lowercased() == hex {
+        for member in committee.members where member.hotHashes?.last?.lowercased() == hex {
             let what = "Nexus committee member \(member.hash ?? "?")"
             let expiration: EpochNumber? = try member.expiredEpoch.map { try $0.checked("\(what) expiredEpoch") }
             return CommitteeMemberInfo(
@@ -862,11 +946,13 @@ public actor NexusChainContext: ChainContext {
             let response = try await api.client.searchGovernanceDReps(
                 query: .init(network: net(), page: page, pageSize: pageSize))
             guard case .ok(let ok) = response else { throw fail("DReps", response) }
-            return try ok.body.json.items ?? []
+            let body = try ok.body.json
+            return (try LedgerValues.required(body.items, "Nexus DReps items"), body.total)
         }
+        try LedgerValues.unrepeated(rows.compactMap(\.drepId), "Nexus DReps")
         return try rows.compactMap { row -> SwiftCardanoNetwork.DRepStakeEntry? in
-            guard (row.status ?? "").uppercased() != "RETIRED" else { return nil }
             let what = "Nexus DRep \(row.drepId ?? "?")"
+            guard try LedgerValues.required(row.status, "\(what) status").uppercased() != "RETIRED" else { return nil }
             return .init(
                 drep: try DRep(from: LedgerValues.required(row.drepId, "\(what) drepId")),
                 stake: try LedgerValues.integer(LedgerValues.required(row.votingPower, "\(what) votingPower"), "\(what) votingPower"))
@@ -875,12 +961,7 @@ public actor NexusChainContext: ChainContext {
 
     /// Every pool's active stake, from Nexus's pool list; pools with none are left out.
     public func spoStakeDistribution() async throws -> [SwiftCardanoNetwork.SPOStakeEntry] {
-        let rows = try await allPages("stake pools") { page, pageSize in
-            let response = try await api.client.getPools(query: .init(network: net(), page: page, pageSize: pageSize))
-            guard case .ok(let ok) = response else { throw fail("stake pools", response) }
-            return try ok.body.json
-        }
-        return try rows.compactMap { row in
+        return try await pools().compactMap { row in
             let what = "Nexus pool \(row.poolIdBech32 ?? "?")"
             guard let stake = row.activeStake, stake > 0 else { return nil }
             return .init(

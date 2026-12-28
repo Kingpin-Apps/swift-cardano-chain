@@ -123,7 +123,7 @@ private enum NexusFixture {
         [
             SwiftNexusAPI.Operations.GetNetworkInfo.id: networkInfo,
             SwiftNexusAPI.Operations.GetLatestEpoch.id: epoch,
-            SwiftNexusAPI.Operations.GetLatestEpochParameters.id: .file("nexus/parameters"),
+            SwiftNexusAPI.Operations.GetEpochParams.id: .file("nexus/parameters"),
             SwiftNexusAPI.Operations.GetLatestBlock.id: block,
             SwiftNexusAPI.Operations.GetUtxosByAddress.id: utxos,
             SwiftNexusAPI.Operations.GetUtxos.id: utxosByInput,
@@ -308,7 +308,7 @@ struct NexusTests {
     @Test("Evaluation keys each redeemer by tag and index")
     func evaluate() async throws {
         let (context, _) = try await context()
-        let units = try await context.evaluateTxCBOR(cbor: Data([0x84, 0xa0]))
+        let units = try await context.evaluateTxCBOR(cbor: transactionCBOR(redeemers: ["spend:0", "mint:1"]))
         #expect(units["spend:0"] == ExecutionUnits(mem: 1700, steps: 476_468))
         #expect(units["mint:1"] == ExecutionUnits(mem: 20, steps: 30))
     }
@@ -507,5 +507,362 @@ struct NexusTests {
         let (context, _) = try await context()
         await #expect(throws: CardanoChainError.self) { _ = try await context.treasury() }
         await #expect(throws: CardanoChainError.self) { _ = try await context.kesPeriodInfo(pool: nil, opCert: nil) }
+    }
+
+    // MARK: - Replies that are incomplete, contradictory or about something else
+
+    typealias Ops = SwiftNexusAPI.Operations
+
+    private func context(
+        answer: @escaping @Sendable (SeenRequest) -> MockRoute?
+    ) async throws -> (NexusChainContext, RequestLog) {
+        let transport = MockRouteTransport(routes: NexusFixture.all, answer: answer)
+        let client = SwiftNexusAPI.Client(
+            serverURL: URL(string: try NexusChainContext.baseURL(for: .preprod))!, transport: transport)
+        return (try await NexusChainContext(
+            apiKey: "nxs_fake", network: .preprod, environmentVariable: nil, client: client), transport.log)
+    }
+
+    private static func inputRow(_ amounts: String?, _ extra: String = "") -> MockRoute {
+        let amounts = amounts.map { #""amounts":\#($0),"# } ?? ""
+        return .json(#"[{"tx_hash":"\#(NexusFixture.txHash)","output_index":0,"owner_addr":"\#(NexusFixture.address)",\#(amounts)"spent":false\#(extra)}]"#)
+    }
+
+    private static func amounts(_ lovelace: String, _ token: String) -> String {
+        """
+        [{"unit":"lovelace","quantity":"\(lovelace)"},
+         {"unit":"a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235484f534b59","quantity":"\(token)"}]
+        """
+    }
+
+    private var input: TransactionInput {
+        get throws { TransactionInput(transactionId: try TransactionId(from: .string(NexusFixture.txHash)), index: 0) }
+    }
+
+    @Test("utxo(input:) refuses amounts that are missing, negative or above Word64", arguments: [
+        #"[{"unit":"a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235484f534b59","quantity":"42"}]"#,
+        "[]", "null", nil,
+        amounts("-5", "42"), amounts("2000000", "-42"),
+        amounts("2000000", "18446744073709551616"), amounts("18446744073709551616", "42"),
+        amounts("3000000", "42"),
+    ])
+    func badAmounts(_ amounts: String?) async throws {
+        let (context, _) = try await context([
+            Ops.GetUtxos.id: Self.inputRow(amounts, #","lovelace_amount":2000000"#)])
+        await #expect(throws: CardanoChainError.self) { _ = try await context.utxo(input: try input) }
+    }
+
+    @Test("utxo(input:) reads the largest token amount, and the ada amount given twice")
+    func goodAmounts() async throws {
+        let (context, _) = try await context([
+            Ops.GetUtxos.id: Self.inputRow(
+                Self.amounts("2000000", "18446744073709551615"), #","lovelace_amount":2000000"#)])
+        #expect(try await context.utxo(input: try input)?.0.output.amount.coin == 2_000_000)
+    }
+
+    @Test("utxo(input:) refuses an inline datum that is not the one hashed", arguments: [("182a", false), ("d87980", true)])
+    func inlineDatumHash(_ datum: String, _ matches: Bool) async throws {
+        let (context, _) = try await context([
+            Ops.GetUtxos.id: Self.inputRow(Self.amounts("2000000", "42"), """
+                ,"inline_datum":"\(datum)","data_hash":"923918e403bf43c34b4ef6b48eb2ee04babed17320d8d1b9ff9ad086e86f44ec"
+                """)])
+        if matches {
+            #expect(try await context.utxo(input: try input)?.0.output.datumOption != nil)
+        } else {
+            await #expect(throws: CardanoChainError.self) { _ = try await context.utxo(input: try input) }
+        }
+    }
+
+    @Test("utxo(input:) takes a row for another output for no answer, and no row for no output")
+    func otherOutput() async throws {
+        let (other, _) = try await context()
+        let missing = TransactionInput(transactionId: try input.transactionId, index: 9)
+        await #expect(throws: CardanoChainError.self) { _ = try await other.utxo(input: missing) }
+        let (none, _) = try await context([Ops.GetUtxos.id: .json("[]")])
+        #expect(try await none.utxo(input: missing) == nil)
+    }
+
+    @Test("Address UTxOs of another address, marked spent or listed twice are refused")
+    func badAddressRows() async throws {
+        let own = try Address(from: .string(NexusFixture.address))
+        let other = try Address(
+            paymentPart: .verificationKeyHash(VerificationKeyHash(payload: Data(repeating: 9, count: 28))),
+            stakingPart: nil, network: .testnet)
+        let (context, _) = try await context()
+        await #expect(throws: CardanoChainError.self) { _ = try await context.utxos(address: other) }
+
+        let row = #"{"txHash":"\#(NexusFixture.txHash)","txIndex":0,"cborHex":"\#(NexusFixture.cborHex)","spent":false}"#
+        for body in ["[\(row.replacingOccurrences(of: "false", with: "true"))]", "[\(row),\(row)]"] {
+            let (bad, _) = try await self.context([Ops.GetUtxosByAddress.id: .json(body)])
+            await #expect(throws: CardanoChainError.self) { _ = try await bad.utxos(address: own) }
+        }
+        let (good, _) = try await self.context([Ops.GetUtxosByAddress.id: .json("[\(row)]")])
+        #expect(try await good.utxos(address: own).count == 1)
+        // A stake address stands for every address that delegates to it.
+        #expect(try await good.utxos(address: try Address(from: .string(NexusFixture.stake))).count == 1)
+    }
+
+    // MARK: Accounts, pools and DReps
+
+    @Test("An account is active while it is registered, whether or not it delegates", arguments: [
+        (#""active":false,"registered":true"#, true), (#""active":null,"registered":true"#, true),
+        (#""active":true,"registered":true"#, true), (#""active":false,"registered":false"#, false),
+    ])
+    func registeredAccount(_ flags: String, _ active: Bool) async throws {
+        let (context, _) = try await context([
+            Ops.GetAccountInformation.id: .json(
+                #"{\#(flags),"withdrawableAmount":"7","stakeAddress":"\#(NexusFixture.stake)"}"#)])
+        let info = try await context.stakeAddressInfo(address: try Address(from: .string(NexusFixture.stake)))
+        #expect(info.first?.active == active)
+        #expect(info.first?.rewardAccountBalance == 7)
+    }
+
+    @Test("An account without its balance or registration, or another account, throws", arguments: [
+        #""registered":true,"rewardsSum":"9000000","withdrawalsSum":"0","stakeAddress":"\#(NexusFixture.stake)""#,
+        #""active":true,"withdrawableAmount":"7","stakeAddress":"\#(NexusFixture.stake)""#,
+        #""registered":true,"withdrawableAmount":"999","stakeAddress":"stake_test1upw8urwa89h677fdp8dwcu5lsdc0jf0m5gsjf4qvdu09ehqycx365""#,
+        #""registered":true,"withdrawableAmount":"999""#,
+    ])
+    func badAccount(_ fields: String) async throws {
+        let (context, _) = try await context([Ops.GetAccountInformation.id: .json("{\(fields)}")])
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.stakeAddressInfo(address: try Address(from: .string(NexusFixture.stake)))
+        }
+    }
+
+    @Test("A pool record of another pool, without its owners or relays, or with an unknown status throws",
+          arguments: [
+            (#""poolIdBech32":"\#(NexusFixture.pool)""#, #""poolIdBech32":"pool1pu5jlj4q9w9jlxeu370a3c9myx47md5j5m2str0naunn2q3lkdy""#),
+            (#""owners""#, #""x""#), (#""relays""#, #""x""#), (#""UPDATE""#, #""SUSPENDED""#),
+          ])
+    func badPool(_ field: String, _ replacement: String) async throws {
+        let body = NexusFixture.poolDetail.body.replacingOccurrences(of: field, with: replacement)
+        #expect(body != NexusFixture.poolDetail.body)
+        let (context, _) = try await context([Ops.GetPoolInformation.id: .json(body)])
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.stakePoolInfo(poolId: NexusFixture.pool, strict: false)
+        }
+    }
+
+    @Test("A metadata hash that is not 32 bytes stays readable, and matches no file", arguments: [
+        "abcd", String(repeating: "ab", count: 28),
+    ])
+    func shortMetadataHash(_ hash: String) async throws {
+        let body = NexusFixture.poolDetail.body.replacingOccurrences(
+            of: "d032d1a8e5d2daed61f5d68e5f9472fde564b18b89d1c7def4d4290fcdfad88c", with: hash)
+        let (context, _) = try await context([Ops.GetPoolInformation.id: .json(body)])
+        let pool = try await context.stakePoolInfo(poolId: NexusFixture.pool, strict: false)
+        #expect(pool.poolParams.poolMetadata?.poolMetadataHash?.payload.toHex == hash)
+        #expect(pool.poolParams.pledge == 29_950_000_000)
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.stakePoolInfo(poolId: NexusFixture.pool, strict: true)
+        }
+    }
+
+    @Test("A slow metadata server does not hold a pool's details")
+    func slowMetadataServer() async throws {
+        let server = try LoopbackFileServer(document: PoolMetadataDownloadTests.document, pause: 50_000)
+        defer { withExtendedLifetime(server) {} }
+        let url = "http://127.0.0.1:\(server.port)/m.json", hash = String(repeating: "ab", count: 32)
+        let (context, _) = try await context([
+            Ops.GetPoolInformation.id: .json(NexusFixture.poolDetail.body
+                .replacingOccurrences(of: "https://www.lbcrypt.com/json/LBCT2.json", with: url)
+                .replacingOccurrences(of: "d032d1a8e5d2daed61f5d68e5f9472fde564b18b89d1c7def4d4290fcdfad88c", with: hash))
+        ])
+        try await PoolMetadataDownload.$limit.withValue(.milliseconds(200)) {
+            let start = ContinuousClock.now
+            let pool = try await context.stakePoolInfo(poolId: NexusFixture.pool, strict: false)
+            #expect(pool.poolParams.poolMetadata?.poolMetadataHash?.payload.toHex == hash)
+            await #expect(throws: CardanoChainError.self) {
+                _ = try await context.stakePoolInfo(poolId: NexusFixture.pool, strict: true)
+            }
+            #expect(ContinuousClock.now - start < .seconds(3))
+        }
+    }
+
+    @Test("The pool list is one request, and one that repeats a pool or leaves out a status throws")
+    func poolList() async throws {
+        let (context, log) = try await context()
+        _ = try await context.stakePools()
+        #expect(log.first(Ops.GetPools.id)?.query("page") == nil)
+        #expect(log.all.filter { $0.operationID == Ops.GetPools.id }.count == 1)
+        let row = #"{"poolIdBech32":"\#(NexusFixture.pool)","poolStatus":"registered","activeStake":5}"#
+        let (twice, _) = try await self.context([Ops.GetPools.id: .json("[\(row),\(row)]")])
+        await #expect(throws: CardanoChainError.self) { _ = try await twice.stakePools() }
+        await #expect(throws: CardanoChainError.self) { _ = try await twice.spoStakeDistribution() }
+        let (bare, _) = try await self.context([
+            Ops.GetPools.id: .json(#"[{"poolIdBech32":"\#(NexusFixture.pool)"}]"#)])
+        await #expect(throws: CardanoChainError.self) { _ = try await bare.stakePools() }
+    }
+
+    private static let drepId = #""drepId":"\#(NexusFixture.drep)""#
+
+    @Test("A DRep record without its stake or status, or of another DRep, throws", arguments: [
+        drepId + #","status":"ACTIVE","active":true,"deposit":500000000"#,
+        drepId + #","active":false,"votingPower":5"#,
+        drepId + #","status":"NOT_REGISTERED","active":false,"votingPower":0"#,
+        #""drepId":"drep1yg3j4dkpz3j0eh4e9d5l3uy43sf5ndz2wv4c2fywgdcu4wsjmj5wp","status":"ACTIVE","votingPower":123"#,
+        #""status":"ACTIVE","votingPower":123"#,
+        "",
+    ])
+    func badDRep(_ fields: String) async throws {
+        let (context, _) = try await context([Ops.GetGovernanceDRep.id: .json("{\(fields)}")])
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.drepInfo(drep: try DRep(from: NexusFixture.drep))
+        }
+    }
+
+    @Test("A DRep's status", arguments: [
+        ("ACTIVE", DRepStatus.registered), ("INACTIVE", .registered), ("RETIRED", .retired),
+    ])
+    func drepStatus(_ status: String, _ expected: DRepStatus) async throws {
+        let (context, _) = try await context([
+            Ops.GetGovernanceDRep.id: .json(#"{\#(Self.drepId),"status":"\#(status)","votingPower":0}"#)])
+        let info = try await context.drepInfo(drep: try DRep(from: NexusFixture.drep))
+        #expect(info.status == expected)
+        #expect(info.active == (status == "ACTIVE"))
+    }
+
+    // MARK: Governance
+
+    @Test("Lists that are missing, or shorter than their total, throw", arguments: [
+        "{}", #"{"items":[],"page":1,"pageSize":100,"total":3}"#,
+    ])
+    func shortLists(_ body: String) async throws {
+        for operation in [Ops.GetProposals.id, Ops.GetProposalVotes.id, Ops.SearchGovernanceDReps.id] {
+            let (context, _) = try await context([operation: .json(body)])
+            await #expect(throws: CardanoChainError.self) {
+                switch operation {
+                case Ops.GetProposals.id: _ = try await context.openGovActions()
+                case Ops.GetProposalVotes.id: _ = try await context.govActionVotes(govActionID: try infoAction)
+                default: _ = try await context.drepStakeDistribution()
+                }
+            }
+        }
+    }
+
+    @Test("Empty lists, and a committee without members")
+    func emptyLists() async throws {
+        let empty = MockRoute.json(#"{"items":[],"page":1,"pageSize":100,"total":0}"#)
+        let (context, _) = try await context([
+            Ops.GetProposals.id: empty, Ops.GetProposalVotes.id: empty, Ops.SearchGovernanceDReps.id: empty,
+            Ops.GetCommittee.id: .json(#"{"thresholdNumerator":2,"thresholdDenominator":3}"#)])
+        #expect(try await context.openGovActions().isEmpty)
+        #expect(try await context.govActionsAll().isEmpty)
+        #expect(try await context.govActionVotes(govActionID: try infoAction).dRepVotes.isEmpty)
+        #expect(try await context.drepStakeDistribution().isEmpty)
+        await #expect(throws: CardanoChainError.self) { _ = try await context.committeeState() }
+    }
+
+    @Test("A committee or DRep vote that does not say whether it is a script's throws", arguments: [
+        #"{"voterRole":"ConstitutionalCommittee","voterHash":"\#(NexusFixture.ccHot)","vote":"Yes","votedAt":2}"#,
+        #"{"voterRole":"ConstitutionalCommittee","voterHash":"\#(NexusFixture.ccHot)","vote":"Yes","votedAt":2,"hasScript":null}"#,
+        #"{"voterRole":"DRep","voterHash":"\#(NexusFixture.drepHash)","vote":"Yes","votedAt":2}"#,
+    ])
+    func voteWithoutScriptFlag(_ row: String) async throws {
+        let (context, _) = try await context([Ops.GetProposalVotes.id: .json(#"{"items":[\#(row)],"total":1}"#)])
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.govActionVotes(govActionID: try infoAction)
+        }
+    }
+
+    @Test("An action without a status, or another action, throws")
+    func badProposal() async throws {
+        let good = NexusFixture.proposal().body
+        for body in [
+            good.replacingOccurrences(of: #""status":"LIVE","#, with: ""),
+            good.replacingOccurrences(of: #""txHash":"\#(NexusFixture.txHash)""#, with: #""txHash":"\#(NexusFixture.spentTx)""#),
+            good.replacingOccurrences(of: #""index":0"#, with: #""index":3"#),
+        ] {
+            #expect(body != good)
+            let (context, _) = try await context([Ops.GetProposal.id: .json(body)])
+            await #expect(throws: CardanoChainError.self) { _ = try await context.govActionInfo(govActionID: try infoAction) }
+            await #expect(throws: CardanoChainError.self) { _ = try await context.govActionVotes(govActionID: try infoAction) }
+        }
+        let list = NexusFixture.proposals.body.replacingOccurrences(of: #""status":"LIVE","#, with: "")
+        let (context, _) = try await context([Ops.GetProposals.id: .json(list)])
+        await #expect(throws: CardanoChainError.self) { _ = try await context.openGovActions() }
+    }
+
+    private static func actions(_ hashes: [String]) -> MockRoute {
+        let rows = hashes.enumerated().map { slot, hash in
+            #"{"txHash":"\#(hash)","index":0,"slot":\#(slot),"type":"INFO_ACTION","status":"LIVE","submittedEpoch":328,"expiresEpoch":335}"#
+        }
+        return .json(#"{"items":[\#(rows.joined(separator: ","))],"total":\#(rows.count)}"#)
+    }
+
+    /// An info action whose anchor is a list of indefinite length, which its body hash covers.
+    private static let indefinite = (
+        id: "cc770d72aa0dd53cf6b0947450f7b491cd6dc740d388765b148d594237d6aa44",
+        cbor: "84a400d9010281825820b8b97ec99e37885f301fb34cd2bf3a04f31f7b603272f59bdae9ac1944467fad000181825839008cfb3d8164aa51874e2e2ffc52a2625e70e8aa5d3e0eb5aec427901d698f710b2858f49f48fce8cbe13ff6ef15ee10d985abf06d0bfcc6de1a7732d3c3021a0002c03d14d90102819f1a3b9aca00581de0698f710b2858f49f48fce8cbe13ff6ef15ee10d985abf06d0bfcc6de8106826968747470733a2f2f615820ff1d057de43f4f58adda2a31db958d3a8caf6982f44175116deb5cfa5b854912ffa0f5f6")
+
+    @Test("One action that cannot be read leaves every other one in the error")
+    func unreadableAction() async throws {
+        let bad = String(repeating: "ee", count: 32)
+        let (context, _) = try await context { request in
+            switch request.operationID {
+            case Ops.GetProposals.id: Self.actions([NexusFixture.txHash, Self.indefinite.id, bad])
+            case Ops.GetProposalVotes.id: .json(#"{"items":[],"total":0}"#)
+            case Ops.TransactionsCbor.id where request.url?.path.contains(Self.indefinite.id) == true:
+                .json(#"{"txHash":"\#(Self.indefinite.id)","cbor":"\#(Self.indefinite.cbor)"}"#)
+            case Ops.TransactionsCbor.id where request.url?.path.contains(bad) == true:
+                .json(#"{"txHash":"\#(bad)","cbor":"84a0"}"#)
+            default: nil
+            }
+        }
+        let error = await #expect(throws: IncompleteListError<GovActionVotes>.self) {
+            _ = try await context.govActionsAll()
+        }
+        #expect(error?.readable.map(\.govActionId.transactionID.payload.toHex) == [NexusFixture.txHash, Self.indefinite.id])
+        #expect(error?.unreadable.count == 1)
+        #expect(error?.unreadable.first?.id.contains(bad) == true)
+    }
+
+    @Test("A request that fails ends the list of actions instead of leaving one out")
+    func failedAction() async throws {
+        let (context, _) = try await context([
+            Ops.GetProposals.id: Self.actions([NexusFixture.txHash]), Ops.TransactionsCbor.id: .json("{}", status: 500)])
+        await #expect(throws: CardanoChainError.self) { _ = try await context.govActionsAll() }
+    }
+
+    // MARK: Evaluation, submission and protocol parameters
+
+    @Test("An evaluation that is empty, partial or negative throws", arguments: [
+        "[]",
+        #"[{"redeemerTag":"MINT","index":0,"exUnits":{"mem":1,"steps":2}}]"#,
+        #"[{"redeemerTag":"MINT","index":0,"exUnits":{"mem":-1700,"steps":-476468}},{"redeemerTag":"MINT","index":1,"exUnits":{"mem":1,"steps":2}}]"#,
+    ])
+    func incompleteEvaluation(_ body: String) async throws {
+        let (context, _) = try await context([Ops.EvaluateTransaction.id: .json(body)])
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.evaluateTxCBOR(cbor: transactionCBOR(redeemers: ["mint:0", "mint:1"]))
+        }
+    }
+
+    @Test("A submit answered with the bare id, as Nexus sends it, returns that id")
+    func bareSubmitReply() async throws {
+        let cbor = try NexusFixture.transactionCBOR()
+        let transport = MockRouteTransport(routes: NexusFixture.all.merging([
+            Ops.SubmitTransaction.id: .json(NexusFixture.txHash)]) { $1 })
+        let client = SwiftNexusAPI.Client(
+            serverURL: URL(string: try NexusChainContext.baseURL(for: .preprod))!, transport: transport,
+            middlewares: [SubmitResponseMiddleware()])
+        let context = try await NexusChainContext(
+            apiKey: "nxs_fake", network: .preprod, environmentVariable: nil, client: client)
+        #expect(try await context.submitTxCBOR(cbor: cbor) == NexusFixture.txHash)
+    }
+
+    @Test("Parameters are asked for by epoch, so an old answer cannot be kept for a new epoch")
+    func parametersOfTheirEpoch() async throws {
+        let epoch = Box(330)
+        let (context, log) = try await context { request in
+            request.operationID == Ops.GetLatestEpoch.id
+                ? .json(#"{"epoch":\#(epoch.value),"startTime":1796256000,"endTime":1796688000}"#) : nil
+        }
+        _ = try await context.protocolParameters()
+        _ = try await context.protocolParameters()
+        epoch.value = 331
+        _ = try await context.protocolParameters()
+        #expect(log.all.filter { $0.operationID == Ops.GetEpochParams.id }.map { $0.query("epoch_no") } == ["330", "331"])
     }
 }
