@@ -126,16 +126,17 @@ actor ReferenceScripts {
     /// server has that; the JSON is then enough for a script written the usual way.
     ///
     /// - Parameters:
-    ///   - plutus: Reads a Plutus script from the script routes, checked against `hash`;
-    ///     `nil` for a native script. When it fails, the transaction is read too.
+    ///   - listed: Reads the script as the provider gives it, checked against `hash`; `nil`
+    ///     for a native script that only `nativeJSON` reads. When it fails, the transaction
+    ///     is read too.
     ///   - transactionCBOR: The bytes of the transaction with a given id.
-    ///   - nativeJSON: Reads a native script's JSON, for when `plutus` returned `nil`.
+    ///   - nativeJSON: Reads a native script's JSON, for when `listed` returned `nil`.
     /// - Throws: ``UnreadableScript`` when none gives a script with that hash. A request
     ///   that got no answer throws as it is: that says nothing about the script.
     static func script(
         hash: String, of output: TransactionInput,
         isolation: isolated (any Actor)? = #isolation,
-        plutus: () async throws -> ScriptType?,
+        listed: () async throws -> ScriptType?,
         transactionCBOR: (TransactionId) async throws -> Data,
         nativeJSON: () async throws -> any Encodable = {
             throw CardanoChainError.valueError("the provider has none")
@@ -144,7 +145,7 @@ actor ReferenceScripts {
         var failure = ""
         var isNative = false
         do {
-            if let script = try await plutus() { return script }
+            if let script = try await listed() { return script }
             isNative = true
         } catch where !gotNoAnswer(error) {
             failure = "\(error); "
@@ -182,7 +183,8 @@ actor ReferenceScripts {
 
     /// Whether `error` is a request that was cancelled, never answered, or refused.
     static func gotNoAnswer(_ error: any Error) -> Bool {
-        if let failed = error as? ClientError {
+        // A reply that ``JSONDepthMiddleware`` refused did arrive.
+        if let failed = error as? ClientError, !(failed.underlyingError is CardanoChainError) {
             // The body of a refusal is often not the JSON the API's document promises, and
             // then the client throws here with the reply, or with none when there was none.
             guard let status = failed.response?.status.code, status == 200 || status == 404 else { return true }

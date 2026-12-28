@@ -27,6 +27,11 @@ public actor IagonInsightChainContext: ChainContext {
     nonisolated public var networkId: NetworkId { network.networkId }
 
     /// The generated Iagon Insight client.
+    ///
+    /// The client that a context makes limits how deep the JSON of a reply nests, to 64
+    /// arrays and objects. A request for the JSON of a script, a datum or metadata throws
+    /// when the reply is deeper; in any other reply, such as a list, what is deeper reads as
+    /// `null`. A client you pass in has no such limit.
     public let api: IagonInsight
     private let network: SwiftCardanoCore.Network
     private let referenceScripts = ReferenceScripts()
@@ -429,7 +434,7 @@ public actor IagonInsightChainContext: ChainContext {
     private func script(hash: String, of output: TransactionInput) async throws -> ScriptType {
         try await ReferenceScripts.script(
             hash: hash, of: output,
-            plutus: { try await plutusScript(hash: hash) },
+            listed: { try await plutusScript(hash: hash) },
             transactionCBOR: { try await readTransactionCBOR(hash: $0) },
             nativeJSON: {
                 let response = try await api.client.getScriptsScriptHashJson(path: .init(scriptHash: hash))
@@ -784,6 +789,10 @@ public actor IagonInsightChainContext: ChainContext {
 
     // MARK: - Governance
 
+    /// What Iagon knows about a DRep.
+    ///
+    /// Its stake is 0 when Iagon gives neither a voting power nor the epoch of one, as for a
+    /// DRep newer than the last stake distribution.
     public func drepInfo(drep: DRep) async throws -> DRepInfo {
         let drepId = try drep.id((.bech32, .cip129))
         let response = try await api.client.getGovernanceDrepsDrepId(path: .init(drepId: drepId))
@@ -800,7 +809,9 @@ public actor IagonInsightChainContext: ChainContext {
         // DReps without saying why, so on its own that is no retirement.
         let status: DRepStatus? = info.deposit != nil ? .registered : active ? nil : .retired
         // Both are null for a DRep that no stake distribution has yet, such as a new one. An
-        // epoch without its voting power is a reply that lost something.
+        // epoch without its voting power is a reply that lost something. The client's types do
+        // not tell a field that is null from one that is absent, so a reply without either
+        // field reads as 0 too.
         let stake: Coin = info.votingPower == nil && info.votingPowerEpoch == nil
             ? 0
             : try LedgerValues.integer(

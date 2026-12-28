@@ -59,6 +59,12 @@ public actor KoiosChainContext: ChainContext {
     nonisolated public var name: String { "Koios" }
     nonisolated public var type: ContextType { .online }
 
+    /// The generated Koios client.
+    ///
+    /// The client that a context makes limits how deep the JSON of a reply nests, to 64
+    /// arrays and objects. A request for the JSON of a script, a datum or metadata throws
+    /// when the reply is deeper; in any other reply, such as a list, what is deeper reads as
+    /// `null`. A client you pass in has no such limit.
     public let api: Koios
     private var epochInfo: Components.Schemas.EpochInfoPayload?
     private var _epochInfoFetch: Task<Components.Schemas.EpochInfoPayload, Error>?
@@ -322,11 +328,7 @@ public actor KoiosChainContext: ChainContext {
                 client: Client(
                     serverURL: serverURL,
                     transport: URLSessionTransport(),
-                    middlewares: [
-                        JSONDepthMiddleware(),
-                        KoiosPagingMiddleware(),
-                        HeaderMiddleware(name: .init("Authorization")!, value: api.apiKey.map { "Bearer \($0)" } ?? ""),
-                    ]
+                    middlewares: Self.middlewares(apiKey: api.apiKey)
                 )
             )
         }
@@ -334,6 +336,14 @@ public actor KoiosChainContext: ChainContext {
 
         // Initialize epoch info
         self.epochInfo = try await fetchEpochInfoFromAPI()
+    }
+
+    /// The middlewares of the client a context makes.
+    static func middlewares(apiKey: String?) -> [any ClientMiddleware] {
+        [
+            JSONDepthMiddleware(), RateLimitMiddleware(), KoiosPagingMiddleware(),
+            HeaderMiddleware(name: .init("Authorization")!, value: apiKey.map { "Bearer \($0)" } ?? ""),
+        ]
     }
 
     // MARK: - Public Methods
@@ -501,50 +511,37 @@ public actor KoiosChainContext: ChainContext {
 
     // MARK: - Private Helper Methods
 
-    /// The Plutus script of a `reference_script` field, or `nil` when it has a native one.
-    private func plutusScript(
-        from referenceScript: Components.Schemas.UtxoInfosPayload.ReferenceScriptPayload
-    ) throws -> ScriptType? {
-        guard let scriptType = referenceScript._type else {
-            throw CardanoChainError.koiosError("Missing script type")
-        }
-
-        switch scriptType {
-        case "plutusV1", "plutusV2", "plutusV3":
-            guard let bytes = referenceScript.bytes else {
-                throw CardanoChainError.koiosError("Missing script bytes")
-            }
-            let data = try LedgerValues.hexBytes(bytes, "Koios reference script bytes")
-
-            switch scriptType {
-            case "plutusV1": return .plutusV1Script(PlutusV1Script(data: data))
-            case "plutusV2": return .plutusV2Script(PlutusV2Script(data: data))
-            default: return .plutusV3Script(PlutusV3Script(data: data))
-            }
-
-        default:
-            return nil
-        }
-    }
-
-    /// The native script of a `reference_script` field.
+    /// The script of a `reference_script` field.
     ///
-    /// Koios gives it as JSON in `value`. An unusual encoding has another hash than its JSON
-    /// gives; the transaction that made `output` has the script as it was written.
+    /// Koios gives a Plutus script as `bytes` and a native one as JSON in `value`. An unusual
+    /// encoding of a native script has another hash than its JSON gives; the transaction that
+    /// made `output` has the script as it was written.
     ///
     /// - Throws: ``UnreadableScript`` when neither gives a script with the hash listed.
-    private func nativeScript(
-        from referenceScript: Components.Schemas.UtxoInfosPayload.ReferenceScriptPayload,
+    private func script(
+        from listed: Components.Schemas.UtxoInfosPayload.ReferenceScriptPayload,
         of output: TransactionInput
     ) async throws -> ScriptType {
-        guard let hash = referenceScript.hash else {
+        guard let hash = listed.hash else {
             throw UnreadableScript(hash: "of \(output)", reason: "Koios gives no hash to check it by")
+        }
+        func bytes() throws -> Data {
+            try LedgerValues.hexBytes(
+                LedgerValues.required(listed.bytes, "Koios reference script bytes"), "Koios reference script bytes")
         }
         return try await ReferenceScripts.script(
             hash: hash, of: output,
-            plutus: {
-                try ReferenceScripts.nativeScript(
-                    json: LedgerValues.required(referenceScript.value, "Koios native script value"), hash: hash)
+            listed: {
+                let script: ScriptType
+                switch try LedgerValues.required(listed._type, "Koios reference script type") {
+                case "plutusV1": script = .plutusV1Script(PlutusV1Script(data: try bytes()))
+                case "plutusV2": script = .plutusV2Script(PlutusV2Script(data: try bytes()))
+                case "plutusV3": script = .plutusV3Script(PlutusV3Script(data: try bytes()))
+                default:
+                    return try ReferenceScripts.nativeScript(
+                        json: LedgerValues.required(listed.value, "Koios native script value"), hash: hash)
+                }
+                return try LedgerValues.checkedScript(script, hash: hash, "Koios reference script")
             },
             transactionCBOR: { try await readTransactionCBOR(hash: $0) })
     }
@@ -558,10 +555,17 @@ public actor KoiosChainContext: ChainContext {
     ///
     /// - Parameter address: The address to get the `UTxO`s for.
     /// - Returns: A list of `UTxO`s.
-    /// - Throws: ``IncompleteListError`` with the other outputs when a native reference
-    ///   script cannot be read.
+    /// - Throws: ``IncompleteListError`` with the other outputs when a reference script
+    ///   cannot be read, neither as listed nor from its transaction.
+    ///
+    /// While Koios answers 429, too many requests, this waits and asks again. When that does
+    /// not help, the context stops waiting for 120 seconds. All calls share this: one made in
+    /// that time throws at its first 429, until a request succeeds.
     public func utxos(address: SwiftCardanoCore.Address) async throws -> [UTxO] {
-        try await DeepStack.run { try await readUTxOs(address: address) }
+        // Each script that the list does not give right takes a request of its own.
+        try await RateLimitMiddleware.waiting {
+            try await DeepStack.run { try await readUTxOs(address: address) }
+        }
     }
 
     private func readUTxOs(address: SwiftCardanoCore.Address) async throws -> [UTxO] {
@@ -602,17 +606,15 @@ public actor KoiosChainContext: ChainContext {
                         LedgerValues.required(result.txIndex, "Koios UTxO tx_index"), "Koios output index")
                 )
             }
-            let plutus = try results.map { try $0.referenceScript.flatMap { try plutusScript(from: $0) } }
-            /// What a native script is read under; one without a hash is of its output alone.
+            /// What a script is read under; one without a hash is of its output alone.
             func key(_ row: Int) -> String? {
-                guard plutus[row] == nil, let script = results[row].referenceScript else { return nil }
-                return script.hash ?? "\(inputs[row])"
+                results[row].referenceScript.map { $0.hash ?? "\(inputs[row])" }
             }
             let carriers = Dictionary(
                 results.indices.compactMap { row in key(row).map { ($0, row) } }, uniquingKeysWith: { first, _ in first })
             let scripts = try await referenceScripts.readAll(Array(carriers.keys)) { key in
                 let row = try LedgerValues.required(carriers[key], "output of script \(key)")
-                return try await self.nativeScript(
+                return try await self.script(
                     from: LedgerValues.required(results[row].referenceScript, "script \(key)"), of: inputs[row])
             }
             var unreadable: [UnreadableItem] = []
@@ -659,7 +661,7 @@ public actor KoiosChainContext: ChainContext {
 
                 var datumHash: DatumHash? = nil
                 var datumOption: DatumOption? = nil
-                var script = plutus[row]
+                var script: ScriptType? = nil
 
                 if let datumHashValue = result.datumHash, result.inlineDatum == nil {
                     datumHash = try LedgerValues.hash(hex: datumHashValue, as: DatumHash.self, "Koios DatumHash")
@@ -795,11 +797,7 @@ public actor KoiosChainContext: ChainContext {
             }
 
             if let referenceScript = result.referenceScript {
-                if let plutus = try plutusScript(from: referenceScript) {
-                    script = plutus
-                } else {
-                    script = try await NoAnswer.unwrapped { try await nativeScript(from: referenceScript, of: txIn) }
-                }
+                script = try await NoAnswer.unwrapped { try await self.script(from: referenceScript, of: txIn) }
             }
 
             let address = try Address(from: .string(addressStr))

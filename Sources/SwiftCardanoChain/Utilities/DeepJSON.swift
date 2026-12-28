@@ -3,15 +3,41 @@ import HTTPTypes
 import OpenAPIRuntime
 import Synchronization
 
-/// Replaces what is nested too deep in a JSON reply with `null`.
+/// Limits how deep the JSON of a reply nests.
 ///
 /// Whoever wrote a script, a datum or a metadata file chose how deep it nests, and the
 /// decoders of free-form JSON call themselves for every level until the stack is full.
-/// So the depth is limited on the text, before anything decodes it. Only the part that is
-/// too deep is lost: a list of outputs is still read when one of them holds such a script.
+/// So the depth is limited on the text, before anything decodes it.
+///
+/// What is too deep becomes `null`, so that a list of outputs is still read when one of them
+/// holds such a script. A reply of ``freeForm`` is refused instead, with a
+/// ``CardanoChainError/valueError(_:)`` inside the client's `ClientError`: there the part
+/// left out would be what was asked for.
 struct JSONDepthMiddleware: ClientMiddleware {
     /// The deepest arrays and objects kept. A decoder on a thread of 512 KiB manages about 130.
     static let limit = 64
+
+    /// The operations of all providers that answer with one script, datum or transaction
+    /// metadata as JSON.
+    ///
+    /// Not here are those with other facts beside the JSON, which it must not hide: Nexus's
+    /// script route has the CBOR, and Blockfrost's metadata of DReps and proposals the anchor.
+    static let freeForm: Set<String> = [
+        // Blockfrost
+        "get/scripts/{script_hash}/json", "get/scripts/datum/{datum_hash}",
+        "get/txs/{hash}/metadata", "get/metadata/txs/labels/{label}",
+        // Koios
+        "script_info", "datum_info", "tx_metadata", "drep_metadata",
+        // Iagon Insight
+        "get_scripts_scriptHash_json", "get_datum_datumHash", "get_txs_txHash_metadata",
+        "get_metadata_txs_labels_label", "get_pools_poolId_metadata",
+        // Nexus
+        "getDatumByHash", "getDatumsByHashes", "txMetadata",
+        // Yaci
+        "getScriptJsonByHash", "getScriptDetailsByHash", "getDatumJsonByHash", "getMetadataByTxHash",
+        // Nexus and Yaci
+        "getMetadataByLabel",
+    ]
 
     func intercept(
         _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String,
@@ -22,6 +48,10 @@ struct JSONDepthMiddleware: ClientMiddleware {
         else { return (response, responseBody) }
         let data = try await Data(collecting: responseBody, upTo: .max)
         guard let pruned = Self.pruned(data) else { return (response, HTTPBody(data)) }
+        guard response.status != .ok || !Self.freeForm.contains(operationID) else {
+            throw CardanoChainError.valueError(
+                "the reply to \(operationID) nests deeper than \(Self.limit) levels of arrays and objects")
+        }
         response.headerFields[.contentLength] = nil
         return (response, HTTPBody(pruned))
     }

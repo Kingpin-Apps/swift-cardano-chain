@@ -27,6 +27,11 @@ public actor NexusChainContext: ChainContext {
     nonisolated public var networkId: NetworkId { network.networkId }
 
     /// The generated Nexus client.
+    ///
+    /// The client that a context makes limits how deep the JSON of a reply nests, to 64
+    /// arrays and objects. A request for the JSON of a script, a datum or metadata throws
+    /// when the reply is deeper; in any other reply, such as a list, what is deeper reads as
+    /// `null`. A client you pass in has no such limit.
     public let api: Nexus
     private let network: SwiftCardanoCore.Network
 

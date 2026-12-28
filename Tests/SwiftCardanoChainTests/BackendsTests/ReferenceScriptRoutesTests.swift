@@ -5,6 +5,7 @@ import SwiftBlockfrostAPI
 import SwiftCardanoCore
 import SwiftIagonInsightAPI
 import SwiftKoios
+import SwiftNexusAPI
 import SwiftYaciAPI
 import Testing
 
@@ -89,6 +90,7 @@ private enum Backend: String, CaseIterable, CustomTestStringConvertible {
     /// A context whose address holds a plain output and one for each of `scripts`.
     func context(
         _ scripts: [(tx: String, hash: String, json: String)],
+        middlewares: [any ClientMiddleware] = [],
         _ answer: @escaping @Sendable (Route) throws -> MockRoute?
     ) async throws -> (any ChainContext, RequestLog) {
         let list = self.list
@@ -103,20 +105,21 @@ private enum Backend: String, CaseIterable, CustomTestStringConvertible {
             let transport = Overlay(fallback: MockTransport(), respond: respond)
             return (try await BlockFrostChainContext(
                 projectId: "fake", network: .preview,
-                client: SwiftBlockfrostAPI.Client(serverURL: Overlay.url, transport: transport)), transport.log)
+                client: SwiftBlockfrostAPI.Client(serverURL: Overlay.url, transport: transport, middlewares: middlewares)), transport.log)
         case .iagon:
             let transport = Overlay(fallback: MockRouteTransport(routes: [:]), respond: respond)
             return (try await IagonInsightChainContext(
                 apiKey: "iagi_fake", network: .mainnet, environmentVariable: nil,
-                client: SwiftIagonInsightAPI.Client(serverURL: Overlay.url, transport: transport)), transport.log)
+                client: SwiftIagonInsightAPI.Client(serverURL: Overlay.url, transport: transport, middlewares: middlewares)), transport.log)
         case .koios:
             let transport = Overlay(fallback: KoiosMockTransport(), respond: respond)
             return (try await KoiosChainContext(
-                network: .preview, client: SwiftKoios.Client(serverURL: Overlay.url, transport: transport)), transport.log)
+                network: .preview, client: SwiftKoios.Client(serverURL: Overlay.url, transport: transport, middlewares: middlewares)), transport.log)
         case .yaci:
             let transport = Overlay(fallback: MockYaciTransport(), respond: respond)
             return (try YaciDevkitChainContext(
-                network: .custom(42), client: SwiftYaciAPI.Client(serverURL: Overlay.url, transport: transport),
+                network: .custom(42),
+                client: SwiftYaciAPI.Client(serverURL: Overlay.url, transport: transport, middlewares: middlewares),
                 admin: MockYaciDevkitAdmin()), transport.log)
         }
     }
@@ -223,6 +226,110 @@ struct ReferenceScriptRoutesTests {
         #expect(utxos.count == 2)
         let script = try #require(utxos.first { $0.input == carrier.input }?.output.script)
         #expect(try scriptHash(script: script).payload.toHex == carrier.hash)
+    }
+
+    @Test("With the depth limit, a script nested too deep leaves the other outputs in the error",
+          arguments: Backend.allCases)
+    private func limitedJSON(_ backend: Backend) async throws {
+        for (levels, readable) in [(40, true), (200, false), (5000, false)] {
+            let json = nested(levels).json
+            let carrier = try carrier(backend, nested(min(levels, 200)).cbor)
+            let (context, _) = try await backend.context(
+                [(carrier.id, carrier.hash, json)], middlewares: [JSONDepthMiddleware()]
+            ) { route in
+                route == .transaction || route == .scriptCBOR
+                    ? .empty(status: 404) : backend.reply(route, carrier, json: json)
+            }
+            if readable {
+                #expect(try await utxos(context, backend).count == 2)
+            } else {
+                let error = await #expect(throws: IncompleteListError<UTxO>.self) { _ = try await utxos(context, backend) }
+                #expect(error?.readable.count == 1 && error?.unreadable.map(\.id) == ["\(carrier.id)#0"])
+            }
+        }
+    }
+
+    // MARK: Koios Plutus scripts
+
+    /// A context whose one script is a PlutusV3 script listed with `bytes` and `hash`.
+    private func koiosPlutus(
+        bytes: String, hash: String?, transaction: MockRoute
+    ) async throws -> KoiosChainContext {
+        let id = try plutusCarrier.id
+        let row = #"""
+            {"tx_hash":"\#(id)","tx_index":0,"address":"\#(testnetAddress)","value":"1200000",
+             "is_spent":false,"reference_script":{"hash":\#(hash.map { "\"\($0)\"" } ?? "null"),"type":"plutusV3",
+             "bytes":"\#(bytes)","value":null}}
+            """#
+        return try await KoiosChainContext(network: .preview, client: SwiftKoios.Client(
+            serverURL: Overlay.url, transport: Overlay(fallback: KoiosMockTransport()) { operation in
+                switch operation {
+                case "address_utxos", "utxo_info": .json("[\(row)]")
+                case "tx_cbor": transaction
+                default: nil
+                }
+            }))
+    }
+
+    private static let plutus = "4746010000222499"
+    /// A transaction whose output 0 holds the PlutusV3 script ``plutus``.
+    private var plutusCarrier: (id: String, cbor: String, hash: String) {
+        get throws {
+            let address = try Address(from: .string(testnetAddress)).toBytes().toHex
+            let body = "a30081825820" + String(repeating: "02", count: 32) + "000181a3005839" + address
+                + "011a00124f8003d8184a8203" + Self.plutus + "0200"
+            let cbor = "84" + body + "a0f5f6"
+            let script = PlutusV3Script(data: Data(hex: "46010000222499"))
+            return (try Transaction.fromCBOR(data: Data(hex: cbor)).transactionBody.id.payload.toHex, cbor,
+                    try scriptHash(script: .plutusV3Script(script)).payload.toHex)
+        }
+    }
+
+    @Test("Koios: a Plutus script is taken only under its own hash, else from its transaction")
+    func koiosPlutusHash() async throws {
+        let carrier = try plutusCarrier
+        let address = try Address(from: .string(testnetAddress))
+        let input = TransactionInput(transactionId: try TransactionId(from: .string(carrier.id)), index: 0)
+        let served = MockRoute.json(#"[{"tx_hash":"\#(carrier.id)","cbor":"\#(carrier.cbor)"}]"#)
+        let good = "46010000222499", bad = "46010000222498"
+
+        // Right as listed, without a transaction; and wrong, with one.
+        for (bytes, transaction) in [(good, MockRoute.empty(status: 404)), (bad, served)] {
+            let context = try await koiosPlutus(bytes: bytes, hash: carrier.hash, transaction: transaction)
+            for script in [try await context.utxos(address: address).first?.output.script,
+                           try await context.utxo(input: input)?.0.output.script] {
+                #expect(try script.map { try scriptHash(script: $0).payload.toHex } == carrier.hash)
+            }
+        }
+        for (bytes, hash) in [(bad, carrier.hash), (good, nil)] as [(String, String?)] {
+            let context = try await koiosPlutus(bytes: bytes, hash: hash, transaction: .empty(status: 404))
+            let error = await #expect(throws: IncompleteListError<UTxO>.self) {
+                _ = try await context.utxos(address: address)
+            }
+            #expect(error?.unreadable.map(\.id) == ["\(carrier.id)#0"])
+            await #expect(throws: CardanoChainError.self) { _ = try await context.utxo(input: input) }
+        }
+    }
+
+    @Test("Koios: a 429 while scripts are read is waited out")
+    func koiosRateLimit() async throws {
+        let unusual = ScriptCarrier.unusual[0]
+        let carrier = try carrier(.koios, unusual.script)
+        let refusals = Box(2)
+        let (context, log) = try await Backend.koios.context(
+            [(carrier.id, carrier.hash, unusual.json)],
+            middlewares: KoiosChainContext.middlewares(apiKey: nil).map {
+                $0 is RateLimitMiddleware ? RateLimitMiddleware(delays: [.milliseconds(1), .milliseconds(1)]) : $0
+            }
+        ) { route in
+            if refusals.value > 0 {
+                refusals.value -= 1
+                return .json("[]", status: 429)
+            }
+            return Backend.koios.reply(route, carrier, json: unusual.json)
+        }
+        #expect(try await utxos(context, .koios).count == 2)
+        #expect(log.all.filter { $0.operationID == "tx_cbor" }.count == 3)
     }
 
     // MARK: Requests without an answer
@@ -395,5 +502,47 @@ struct JSONDepthMiddlewareTests {
     ])
     func keeps(_ json: String) {
         #expect(pruned(json) == nil)
+    }
+}
+
+@Suite("Replies that are free-form JSON")
+struct FreeFormJSONTests {
+    private func send(_ operation: String, _ body: String, status: Int = 200) async throws -> String {
+        let (response, reply) = try await JSONDepthMiddleware().intercept(
+            HTTPRequest(method: .get, scheme: nil, authority: nil, path: "/x"), body: nil,
+            baseURL: Overlay.url, operationID: operation
+        ) { _, _, _ in
+            (HTTPResponse(status: .init(code: status), headerFields: [.contentType: "application/json"]), HTTPBody(body))
+        }
+        #expect(response.status.code == status)
+        return try await String(collecting: #require(reply), upTo: 1 << 20)
+    }
+
+    @Test("One that is too deep throws, where a list or a refusal is cut", arguments: JSONDepthMiddleware.freeForm)
+    func refuses(_ operation: String) async throws {
+        let deep = nested(100).json, shallow = nested(40).json
+        await #expect(throws: CardanoChainError.self) { _ = try await send(operation, deep) }
+        #expect(try await send(operation, shallow) == shallow)
+        #expect(try await send(operation, deep, status: 500).contains("null"))
+        #expect(try await send("address_utxos", deep).contains("null"))
+    }
+
+    @Test("Every operation named is one of a client")
+    func names() {
+        typealias Blockfrost = SwiftBlockfrostAPI.Operations
+        typealias Koios = SwiftKoios.Operations
+        typealias Iagon = SwiftIagonInsightAPI.Operations
+        typealias Nexus = SwiftNexusAPI.Operations
+        typealias Yaci = SwiftYaciAPI.Operations
+        #expect(JSONDepthMiddleware.freeForm == [
+            Blockfrost.GetScriptsScriptHashJson.id, Blockfrost.GetScriptsDatumDatumHash.id,
+            Blockfrost.GetTxsHashMetadata.id, Blockfrost.GetMetadataTxsLabelsLabel.id,
+            Koios.ScriptInfo.id, Koios.DatumInfo.id, Koios.TxMetadata.id, Koios.DrepMetadata.id,
+            Iagon.GetScriptsScriptHashJson.id, Iagon.GetDatumDatumHash.id, Iagon.GetTxsTxHashMetadata.id,
+            Iagon.GetMetadataTxsLabelsLabel.id, Iagon.GetPoolsPoolIdMetadata.id,
+            Nexus.GetDatumByHash.id, Nexus.GetDatumsByHashes.id, Nexus.TxMetadata.id, Nexus.GetMetadataByLabel.id,
+            Yaci.GetScriptJsonByHash.id, Yaci.GetScriptDetailsByHash.id, Yaci.GetDatumJsonByHash.id,
+            Yaci.GetMetadataByTxHash.id, Yaci.GetMetadataByLabel.id,
+        ])
     }
 }

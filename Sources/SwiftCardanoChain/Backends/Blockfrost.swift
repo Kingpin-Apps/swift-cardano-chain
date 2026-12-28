@@ -52,6 +52,12 @@ public actor BlockFrostChainContext: ChainContext {
     nonisolated public var name: String { "Blockfrost" }
     nonisolated public var type: ContextType { .online }
 
+    /// The generated Blockfrost client.
+    ///
+    /// The client that a context makes limits how deep the JSON of a reply nests, to 64
+    /// arrays and objects. A request for the JSON of a script, a datum or metadata throws
+    /// when the reply is deeper; in any other reply, such as a list, what is deeper reads as
+    /// `null`. A client you pass in has no such limit.
     public let api: Blockfrost
     private var epochInfo: Components.Schemas.EpochContent?
     private var _epochInfoFetch: Task<Components.Schemas.EpochContent, Error>?
@@ -486,7 +492,7 @@ public actor BlockFrostChainContext: ChainContext {
     private func getScript(hash: String, of output: TransactionInput) async throws -> ScriptType {
         try await ReferenceScripts.script(
             hash: hash, of: output,
-            plutus: { try await getPlutusScript(scriptHash: hash) },
+            listed: { try await getPlutusScript(scriptHash: hash) },
             transactionCBOR: { try await readTransactionCBOR(hash: $0) },
             nativeJSON: {
                 let response = try await api.client.getScriptsScriptHashJson(path: .init(scriptHash: hash))

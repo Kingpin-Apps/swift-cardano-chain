@@ -74,6 +74,11 @@ public actor YaciDevkitChainContext: ChainContext {
     nonisolated public var type: ContextType { .online }
 
     /// The Yaci Store API client.
+    ///
+    /// The client that a context makes limits how deep the JSON of a reply nests, to 64
+    /// arrays and objects. A request for the JSON of a script, a datum or metadata throws
+    /// when the reply is deeper; in any other reply, such as a list, what is deeper reads as
+    /// `null`. A client you pass in has no such limit.
     public nonisolated let api: Yaci
 
     /// The DevKit admin API client, which serves the genesis documents.
