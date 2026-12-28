@@ -91,7 +91,7 @@ struct ProviderLiveTests {
         let context = try await IagonInsightChainContext(network: .mainnet)
         _ = try await readChain(context, magic: 764_824_073, address: ProviderLive.mainnetAddress)
 
-        let script = try await context.script(hash: ProviderLive.mainnetScript)
+        let script = try await context.plutusScript(hash: ProviderLive.mainnetScript)
         guard case .plutusV2Script = script else {
             Issue.record("expected a PlutusV2 script, got \(script)")
             return

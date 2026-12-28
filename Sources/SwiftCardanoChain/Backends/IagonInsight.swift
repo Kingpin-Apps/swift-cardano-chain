@@ -91,19 +91,45 @@ public actor IagonInsightChainContext: ChainContext {
         .operationError("Iagon Insight \(what) failed: \(response)")
     }
 
+    /// One page of a list, as Iagon answers it. No field is certain to be there.
+    private struct Page<T> {
+        var rows: [T]?
+        var success: Bool?
+        var hasMore: Bool?
+        var total: Int?
+    }
+
     /// Every row of an offset-paged list, until a page says there is no more.
+    ///
+    /// A list that is visibly incomplete throws: a page without rows, one that is empty but
+    /// says there are more, and fewer rows than the total. A page can be shorter than asked
+    /// for, so the next one starts after the rows received.
     private func allPages<T>(
         _ what: String,
-        _ fetch: (_ limit: Int, _ offset: Int) async throws -> (rows: [T], hasMore: Bool?)
+        _ fetch: (_ limit: Int, _ offset: Int) async throws -> Page<T>
     ) async throws -> [T] {
         var rows: [T] = []
-        for page in 0..<max(maxPages, 1) {
-            let (batch, hasMore) = try await fetch(Self.pageSize, page * Self.pageSize)
+        for _ in 0..<max(maxPages, 1) {
+            let page = try await fetch(Self.pageSize, rows.count)
+            guard page.success != false, let batch = page.rows else {
+                throw CardanoChainError.operationError(
+                    "Iagon Insight \(what): the reply at row \(rows.count) has no list")
+            }
             rows.append(contentsOf: batch)
-            if !(hasMore ?? (batch.count == Self.pageSize)) || batch.isEmpty { return rows }
+            guard page.hasMore ?? (batch.count >= Self.pageSize) else {
+                if let total = page.total, rows.count < total {
+                    throw CardanoChainError.operationError(
+                        "Iagon Insight \(what): the list ended after \(rows.count) of \(total) rows")
+                }
+                return rows
+            }
+            guard !batch.isEmpty else {
+                throw CardanoChainError.operationError(
+                    "Iagon Insight \(what): an empty page at row \(rows.count) says that there are more")
+            }
         }
         throw CardanoChainError.operationError(
-            "Iagon Insight \(what): more than \(maxPages) pages of \(Self.pageSize); refusing to return a partial list")
+            "Iagon Insight \(what): more than \(maxPages) pages; refusing to return a partial list")
     }
 
     // MARK: - Chain state
@@ -178,17 +204,28 @@ public actor IagonInsightChainContext: ChainContext {
     public func protocolParameters() async throws -> ProtocolParameters {
         let current = try await epoch()
         if let cached = _protocolParameters, cached.epoch == current { return cached.value }
-        let value = try await queryProtocolParameters()
-        _protocolParameters = (current, value)
-        return value
+        let latest = try await latestProtocolParameters()
+        // The two routes can be a moment apart when an epoch ends. Parameters are kept under
+        // the epoch they name, and those of an epoch that is over are not passed on.
+        guard latest.epoch >= current else {
+            throw CardanoChainError.operationError(
+                "Iagon Insight still gives the protocol parameters of epoch \(latest.epoch) in epoch \(current); try again")
+        }
+        _protocolParameters = latest
+        return latest.value
     }
 
     /// The current protocol parameters, without the cache.
     public func queryProtocolParameters() async throws -> ProtocolParameters {
+        try await latestProtocolParameters().value
+    }
+
+    private func latestProtocolParameters() async throws -> (epoch: Int, value: ProtocolParameters) {
         let response = try await api.client.getEpochsLatestParameters(query: .init(costModels: true))
-        guard case .ok(let ok) = response, let p = try ok.body.json.data?.parameters else {
+        guard case .ok(let ok) = response, let data = try ok.body.json.data, let p = data.parameters else {
             throw fail("protocol parameters", response)
         }
+        let epoch = try LedgerValues.required(data.epoch, "Iagon protocol parameters epoch")
         func unit(_ value: Double?, _ field: String) throws -> UnitInterval {
             try LedgerValues.unitInterval(double: value, "Iagon \(field)")
         }
@@ -205,7 +242,7 @@ public actor IagonInsightChainContext: ChainContext {
             try LedgerValues.required(list, "Iagon cost_models \(language)")
         }
 
-        return ProtocolParameters(
+        let value = ProtocolParameters(
             collateralPercentage: try int(p.collateralPercent, "collateral_percent"),
             committeeMaxTermLength: try int(p.committeeMaxTermLength, "committee_max_term_length"),
             committeeMinSize: try int(p.committeeMinSize, "committee_min_size"),
@@ -272,6 +309,7 @@ public actor IagonInsightChainContext: ChainContext {
             txFeePerByte: try int(p.minFeeA, "min_fee_a"),
             utxoCostPerByte: try int(p.coinsPerUtxoSize, "coins_per_utxo_size")
         )
+        return (epoch, value)
     }
 
     public func treasury() async throws -> Coin {
@@ -294,10 +332,10 @@ public actor IagonInsightChainContext: ChainContext {
         var datumHash: String?
         var datumType: String?
         var inlineDatum: String?
-        var scriptHash: String?
     }
 
-    private func utxo(_ o: Output) async throws -> UTxO {
+    /// The output `o` describes, carrying `script`, which only a caller can have read.
+    private func utxo(_ o: Output, script: ScriptType?) throws -> UTxO {
         let what = "Iagon UTxO \(o.txHash)#\(o.index)"
         var multiAsset = MultiAsset([:])
         for (unit, quantity) in o.assets {
@@ -316,20 +354,24 @@ public actor IagonInsightChainContext: ChainContext {
         var datumOption: DatumOption?
         switch o.datumType {
         case "inline":
-            let cbor = try LedgerValues.hexBytes(
+            var cbor = try LedgerValues.hexBytes(
                 LedgerValues.required(o.inlineDatum, "\(what) inline_datum"), "\(what) inline_datum")
+            if let hash = o.datumHash { cbor = try LedgerValues.checkedDatum(cbor, hash: hash, "\(what) datum") }
             datumOption = DatumOption(datum: try PlutusData.fromCBOR(data: cbor))
         case "hash", nil:
+            // A row whose fields contradict each other is not one of the two at a guess.
+            guard o.inlineDatum == nil else {
+                throw CardanoChainError.valueError(
+                    "\(what) has an inline_datum but datum_type \(o.datumType ?? "null")")
+            }
+            guard o.datumHash != nil || o.datumType == nil else {
+                throw CardanoChainError.valueError("\(what) has datum_type hash but no datum_hash")
+            }
             datumHash = try o.datumHash.map {
                 try LedgerValues.hash(hex: $0, as: DatumHash.self, "\(what) datum_hash")
             }
         default:
             throw CardanoChainError.valueError("\(what): unknown datum_type \(o.datumType ?? "")")
-        }
-
-        var script: ScriptType?
-        if let scriptHash = o.scriptHash {
-            script = try await referenceScripts.read([scriptHash]) { try await self.script(hash: $0) }[scriptHash]
         }
 
         return UTxO(
@@ -347,8 +389,9 @@ public actor IagonInsightChainContext: ChainContext {
         )
     }
 
-    /// A reference script by hash, checked against that hash.
-    func script(hash: String) async throws -> ScriptType {
+    /// A Plutus script by hash, checked against that hash. `nil` for a native one, which Iagon
+    /// gives only as JSON.
+    func plutusScript(hash: String) async throws -> ScriptType? {
         let info = try await api.client.getScriptsScriptHash(path: .init(scriptHash: hash))
         guard case .ok(let ok) = info, let type = try ok.body.json.data?._type else {
             throw fail("script \(hash)", info)
@@ -356,12 +399,7 @@ public actor IagonInsightChainContext: ChainContext {
         let script: ScriptType
         switch type.lowercased() {
         case "timelock", "native":
-            let json = try await api.client.getScriptsScriptHashJson(path: .init(scriptHash: hash))
-            guard case .ok(let jsonOK) = json, let value = try jsonOK.body.json.data else {
-                throw fail("script \(hash) JSON", json)
-            }
-            let text = String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
-            script = .nativeScript(try NativeScript.fromJSON(text))
+            return nil
         case "plutusv1", "plutusv2", "plutusv3":
             let cborResponse = try await api.client.getScriptsScriptHashCbor(path: .init(scriptHash: hash))
             guard case .ok(let cborOK) = cborResponse, let hex = try cborOK.body.json.data?.cbor else {
@@ -376,13 +414,25 @@ public actor IagonInsightChainContext: ChainContext {
         default:
             throw CardanoChainError.valueError("Iagon script \(hash) has unknown type \(type)")
         }
-        let actual = try SwiftCardanoCore.scriptHash(script: script).payload.toHex
-        guard actual == hash.lowercased() else {
-            throw CardanoChainError.valueError("Iagon script hashes to \(actual), not the requested \(hash)")
-        }
-        return script
+        return try LedgerValues.checkedScript(script, hash: hash, "Iagon script")
     }
 
+    /// A reference script, from the script routes or from the transaction of the output that
+    /// carries it.
+    private func script(hash: String, of output: TransactionInput) async throws -> ScriptType {
+        try await ReferenceScripts.script(
+            hash: hash, of: output,
+            plutus: { try await plutusScript(hash: hash) },
+            transactionCBOR: { try await transactionCBOR(hash: $0) })
+    }
+
+    /// Every output at `address`.
+    ///
+    /// A list longer than one page is read as it stood at one slot, so outputs that arrive or
+    /// are spent meanwhile do not change it.
+    ///
+    /// - Throws: ``IncompleteListError`` with the other outputs when a reference script
+    ///   cannot be read, neither by its hash nor from its transaction.
     public func utxos(address: Address) async throws -> [UTxO] {
         // An address with many outputs or reference scripts takes many requests.
         try await RateLimitMiddleware.waiting { try await readUTxOs(address: address) }
@@ -390,28 +440,66 @@ public actor IagonInsightChainContext: ChainContext {
 
     private func readUTxOs(address: Address) async throws -> [UTxO] {
         let bech32 = try address.toBech32()
-        let rows = try await allPages("UTxOs of \(bech32)") { limit, offset in
+        let what = "UTxOs of \(bech32)"
+        func page(_ limit: Int, _ offset: Int, atSlot slot: Int?) async throws
+            -> Operations.GetUtxosAddressAddress.Output.Ok.Body.JsonPayload
+        {
             let response = try await api.client.getUtxosAddressAddress(
-                path: .init(address: bech32), query: .init(limit: limit, offset: offset, cbor: true))
-            guard case .ok(let ok) = response else { throw fail("UTxOs of \(bech32)", response) }
-            let body = try ok.body.json
-            return (body.data ?? [], body.pagination?.hasMore)
+                path: .init(address: bech32), query: .init(limit: limit, offset: offset, atSlot: slot, cbor: true))
+            guard case .ok(let ok) = response else { throw fail(what, response) }
+            return try ok.body.json
         }
-        // Read together here; building each UTxO below then finds its script already kept.
-        _ = try await referenceScripts.read(rows.compactMap(\.scriptHash)) { try await self.script(hash: $0) }
+        var slot: Int?
+        let rows = try await allPages(what) { limit, offset in
+            var body = try await page(limit, offset, atSlot: slot)
+            if slot == nil, body.pagination?.hasMore ?? ((body.data?.count ?? 0) >= limit) {
+                // There is more than one page: read them all, this one again, at one slot.
+                let current = try LedgerValues.required(body.lastUpdated?.slotNo, "Iagon \(what) last_updated slot_no")
+                slot = current
+                body = try await page(limit, offset, atSlot: current)
+            }
+            return Page(rows: body.data, success: body.success, hasMore: body.pagination?.hasMore)
+        }
+
+        let inputs = try rows.map { row in
+            TransactionInput(
+                transactionId: try LedgerValues.hash(
+                    hex: LedgerValues.required(row.transactionId, "Iagon UTxO transaction_id"),
+                    as: TransactionId.self, "Iagon UTxO transaction_id"),
+                index: try LedgerValues.integer(
+                    LedgerValues.required(row.outputIndex, "Iagon UTxO output_index"), "Iagon UTxO output_index"))
+        }
+        try LedgerValues.unrepeated(inputs, "Iagon \(what)")
+        let carriers = Dictionary(
+            zip(rows, inputs).compactMap { row, input in row.scriptHash.map { ($0, input) } },
+            uniquingKeysWith: { first, _ in first })
+        let scripts = try await referenceScripts.readAll(Array(carriers.keys)) { hash in
+            try await self.script(
+                hash: hash, of: LedgerValues.required(carriers[hash], "output of script \(hash)"))
+        }
+
         var utxos: [UTxO] = []
-        for row in rows {
-            utxos.append(try await utxo(Output(
-                txHash: try LedgerValues.required(row.transactionId, "Iagon UTxO transaction_id"),
-                index: try LedgerValues.required(row.outputIndex, "Iagon UTxO output_index"),
-                address: row.address ?? bech32,
-                lovelace: row.value?.lovelace,
-                assets: row.value?.assets?.additionalProperties ?? [:],
-                datumHash: row.datumHash,
-                datumType: row.datumType,
-                inlineDatum: row.inlineDatum,
-                scriptHash: row.scriptHash
-            )))
+        var unreadable: [UnreadableItem] = []
+        for (row, input) in zip(rows, inputs) {
+            try LedgerValues.sameAddress(row.address, as: address, "Iagon UTxO \(input) address")
+            if let failure = row.scriptHash.flatMap({ scripts.unreadable[$0] }) {
+                unreadable.append(UnreadableItem(id: "\(input)", reason: failure.description))
+                continue
+            }
+            utxos.append(try utxo(
+                Output(
+                    txHash: input.transactionId.payload.toHex, index: Int(input.index), address: bech32,
+                    lovelace: row.value?.lovelace,
+                    assets: row.value?.assets?.additionalProperties ?? [:],
+                    datumHash: row.datumHash,
+                    datumType: row.datumType,
+                    inlineDatum: row.inlineDatum),
+                script: row.scriptHash.map {
+                    try LedgerValues.required(scripts.scripts[$0], "Iagon reference script \($0)")
+                }))
+        }
+        guard unreadable.isEmpty else {
+            throw IncompleteListError(list: "Iagon \(what)", readable: utxos, unreadable: unreadable)
         }
         return utxos
     }
@@ -420,54 +508,79 @@ public actor IagonInsightChainContext: ChainContext {
     ///
     /// Iagon reports spending only on an address's full output history, so this
     /// reads the transaction's outputs, then that address's outputs from the
-    /// transaction's slot on.
+    /// transaction's slot on. The output is checked against the bytes of the
+    /// transaction, which `input` names by their hash. A Byron transaction's bytes
+    /// are not read, so its output is as Iagon's list gives it.
     public func utxo(input: TransactionInput) async throws -> (UTxO, isSpent: Bool)? {
         let txHash = input.transactionId.payload.toHex
         let index = Int(input.index)
         let response = try await api.client.getTxsTxHashUtxos(path: .init(txHash: txHash), query: .init(cbor: true))
         if case .notFound = response { return nil }
         guard case .ok(let ok) = response else { throw fail("UTxOs of transaction \(txHash)", response) }
-        guard let row = try ok.body.json.data?.outputs?.first(where: { $0.outputIndex == index }) else {
-            return nil
+        let what = "Iagon output \(txHash)#\(index)"
+        let body = try ok.body.json
+        guard body.success != false, let data = body.data else { throw fail("UTxOs of transaction \(txHash)", response) }
+        // The id can be left out here: the transaction's bytes settle what the row is about.
+        if let hash = data.hash {
+            try LedgerValues.same(
+                LedgerValues.hash(hex: hash, as: TransactionId.self, "\(what) hash"), as: input.transactionId,
+                "\(what) hash")
         }
-        let address = try LedgerValues.required(row.address, "Iagon output address")
-        var utxo = try await utxo(Output(
-            txHash: txHash, index: index, address: address,
-            lovelace: row.value?.lovelace,
-            assets: row.value?.assets?.additionalProperties ?? [:],
-            datumHash: row.datumHash, datumType: row.datumType,
-            inlineDatum: row.inlineDatum, scriptHash: row.scriptHash
-        ))
-        if utxo.output.script == nil {
-            // Unlike an address's UTxOs, this route says nothing about reference scripts,
-            // so the script is read from the transaction itself.
-            utxo.output.script = try await scriptInTransaction(input)
+        let outputs = try LedgerValues.required(data.outputs, "Iagon outputs of transaction \(txHash)")
+        guard let row = outputs.first(where: { $0.outputIndex == index }) else { return nil }
+        let address = try LedgerValues.required(row.address, "\(what) address")
+        var utxo = try utxo(
+            Output(
+                txHash: txHash, index: index, address: address,
+                lovelace: row.value?.lovelace,
+                assets: row.value?.assets?.additionalProperties ?? [:],
+                datumHash: row.datumHash, datumType: row.datumType,
+                inlineDatum: row.inlineDatum),
+            script: nil)
+
+        let cbor = try await transactionCBOR(hash: input.transactionId)
+        // A Byron transaction starts with its list of inputs (CBOR major type 4) where later
+        // ones start with a body map. Only a Byron output comes from one, and it has neither
+        // a datum nor a script.
+        if let first = cbor.dropFirst().first, first >> 5 == 4 {
+            guard utxo.output.address.byronAddress != nil, row.scriptHash == nil,
+                  utxo.output.datumHash == nil, utxo.output.datumOption == nil
+            else {
+                throw CardanoChainError.valueError("\(what): the transaction sent is a Byron one, the output is not")
+            }
+        } else {
+            guard let written = try LedgerValues.output(input, inTransaction: cbor, "Iagon transaction \(txHash)") else {
+                throw CardanoChainError.valueError("\(what) is not in the transaction")
+            }
+            try Self.check(utxo.output, against: written, what)
+            // As written: the list can leave out the script, and a datum's bytes are its hash.
+            if case .data = written.datumOption?.datum { utxo.output.datumOption = written.datumOption }
+            utxo.output.script = written.script
+            if let hash = row.scriptHash {
+                _ = try LedgerValues.checkedScript(
+                    LedgerValues.required(written.script, "\(what) script"), hash: hash, "\(what) script")
+            }
         }
         return (utxo, try await isSpent(txHash: txHash, index: index, address: address))
     }
 
-    /// The reference script the output `input` names carries in its transaction's CBOR.
-    private func scriptInTransaction(_ input: TransactionInput) async throws -> ScriptType? {
-        let what = "Iagon transaction \(input.transactionId)"
-        let cbor = try await transactionCBOR(hash: input.transactionId)
-        // A Byron transaction starts with its list of inputs (CBOR major type 4) where later
-        // ones start with a body map, and its outputs cannot carry a script.
-        if let first = cbor.dropFirst().first, first >> 5 == 4 { return nil }
-        let body: TransactionBody
-        do {
-            body = try Transaction.fromCBOR(data: cbor).transactionBody
-        } catch {
-            throw CardanoChainError.valueError("\(what) does not decode: \(error)")
+    /// Checks the output a list gives against the same output in its transaction.
+    private static func check(_ listed: TransactionOutput, against written: TransactionOutput, _ what: String) throws {
+        func datum(_ output: TransactionOutput) throws -> (inline: Bool, hash: DatumHash)? {
+            if let hash = output.datumHash { return (false, hash) }
+            switch output.datumOption?.datum {
+            case .datumHash(let hash): return (false, hash)
+            case .data: return try output.datumOption?.inlineDatumHash().map { (true, $0) }
+            case nil: return nil
+            }
         }
-        guard try body.id.payload == input.transactionId.payload else {
-            throw CardanoChainError.valueError("\(what): the transaction sent has another hash")
+        func differs(_ field: String) -> CardanoChainError {
+            .valueError("\(what): the \(field) listed is not the one in the transaction")
         }
-        let index = Int(input.index)
-        // A failed transaction's collateral return comes after its regular outputs.
-        guard let output = index < body.outputs.count ? body.outputs[index] : body.collateralReturn else {
-            throw CardanoChainError.valueError("\(what) has no output \(index)")
-        }
-        return output.script
+        guard listed.address == written.address else { throw differs("address") }
+        guard listed.amount == written.amount else { throw differs("amount") }
+        let (one, other) = (try datum(listed), try datum(written))
+        guard one?.inline == other?.inline, one?.hash == other?.hash else { throw differs("datum") }
     }
 
     private func isSpent(txHash: String, index: Int, address: String) async throws -> Bool {
@@ -482,7 +595,8 @@ public actor IagonInsightChainContext: ChainContext {
                 query: .init(limit: Self.pageSize, order: .asc, fromSlot: cursor ?? String(slot)))
             guard case .ok(let ok) = response else { throw fail("outputs of \(address)", response) }
             let body = try ok.body.json
-            for row in body.data ?? [] where row.txHash == txHash && row.outputIndex == index {
+            for row in try LedgerValues.required(body.data, "Iagon outputs of \(address)")
+            where row.txHash?.lowercased() == txHash && row.outputIndex == index {
                 return row.spentBy != nil
             }
             guard body.pagination?.hasMore == true, let next = body.pagination?.nextCursor else { break }
@@ -515,18 +629,19 @@ public actor IagonInsightChainContext: ChainContext {
         guard case .ok(let ok) = response else {
             throw CardanoChainError.transactionFailed("Iagon Insight evaluation failed: \(response)")
         }
-        var units: [String: ExecutionUnits] = [:]
-        for entry in try ok.body.json.data ?? [] {
-            let what = "Iagon evaluation"
-            let key = try LedgerValues.redeemerKey(
-                purpose: LedgerValues.required(entry.purpose, "\(what) purpose"),
-                index: LedgerValues.required(entry.index, "\(what) index"), what)
-            units[key] = ExecutionUnits(
-                mem: try LedgerValues.required(entry.memory, "\(what) memory").checked("\(what) memory"),
-                steps: try LedgerValues.required(entry.cpu, "\(what) cpu").checked("\(what) cpu")
-            )
+        let body = try ok.body.json
+        guard body.success != false else {
+            throw CardanoChainError.transactionFailed("Iagon Insight evaluation failed: \(response)")
         }
-        return units
+        let what = "Iagon evaluation"
+        return try LedgerValues.completeEvaluation(
+            LedgerValues.required(body.data, "\(what) data").map { entry in
+                let key = try LedgerValues.redeemerKey(
+                    purpose: LedgerValues.required(entry.purpose, "\(what) purpose"),
+                    index: LedgerValues.required(entry.index, "\(what) index"), what)
+                return (key, try LedgerValues.executionUnits(mem: entry.memory, steps: entry.cpu, "\(what) \(key)"))
+            },
+            of: cbor, what)
     }
 
     // MARK: - Stake
@@ -537,13 +652,15 @@ public actor IagonInsightChainContext: ChainContext {
         guard case .ok(let ok) = response, let account = try ok.body.json.data else {
             throw fail("account \(bech32)", response)
         }
+        try LedgerValues.sameAddress(account.stakeAddress, as: address, "Iagon account stake_address")
         return [
             StakeAddressInfo(
                 active: try LedgerValues.required(account.active, "Iagon account active"),
                 activeEpoch: try account.activeEpoch.map { try $0.checked("Iagon active_epoch") },
-                address: account.stakeAddress ?? bech32,
+                address: bech32,
                 rewardAccountBalance: try LedgerValues.integer(
-                    text: account.availableRewards ?? "0", "Iagon available_rewards"),
+                    text: LedgerValues.required(account.availableRewards, "Iagon available_rewards"),
+                    "Iagon available_rewards"),
                 stakeDelegation: try account.poolId.map { try PoolOperator(from: $0) },
                 voteDelegation: try account.drepId.map { try DRep(from: $0) }
             )
@@ -555,9 +672,13 @@ public actor IagonInsightChainContext: ChainContext {
             let response = try await api.client.getPools(query: .init(limit: limit, offset: offset))
             guard case .ok(let ok) = response else { throw fail("stake pools", response) }
             let body = try ok.body.json
-            return (body.data ?? [], body.pagination?.hasMore)
+            return Page(
+                rows: body.data, success: body.success, hasMore: body.pagination?.hasMore,
+                total: body.pagination?.total)
         }
-        return try rows.map { try PoolOperator(from: LedgerValues.required($0.poolId, "Iagon pool_id")) }
+        let ids = try rows.map { try LedgerValues.required($0.poolId, "Iagon pool_id") }
+        try LedgerValues.unrepeated(ids, "Iagon stake pools")
+        return try ids.map { try PoolOperator(from: $0) }
     }
 
     public func stakePoolInfo(poolId: String) async throws -> StakePoolInfo {
@@ -570,27 +691,24 @@ public actor IagonInsightChainContext: ChainContext {
             throw fail("pool \(poolId)", response)
         }
         let what = "Iagon pool \(poolId)"
+        try LedgerValues.samePool(pool.poolId, as: poolId, "\(what) pool_id")
 
         var metadata: PoolMetadata?
         if pool.metadataUrl != nil || pool.metadataHash != nil {
             let url = try LedgerValues.url(LedgerValues.required(pool.metadataUrl, "\(what) metadata_url"), "\(what) metadata_url")
-            let hash = PoolMetadataHash(payload: try LedgerValues.hash32(
-                hex: LedgerValues.required(pool.metadataHash, "\(what) metadata_hash"), "\(what) metadata_hash"))
-            do {
-                metadata = try await PoolMetadata.fetch(url: url, poolMetadataHash: hash)
-            } catch where !strict {
-                metadata = try PoolMetadata(url: url, poolMetadataHash: hash)
-            }
+            let hash = try LedgerValues.poolMetadataHash(
+                hex: LedgerValues.required(pool.metadataHash, "\(what) metadata_hash"), "\(what) metadata_hash")
+            metadata = try await PoolMetadataDownload.metadata(url: url, hash: hash, strict: strict)
         }
 
-        let relays = try (pool.relays ?? []).map { relay in
+        let relays = try LedgerValues.required(pool.relays, "\(what) relays").map { relay in
             try LedgerValues.relay(
                 port: relay.port, ipv4: relay.ipv4, ipv6: relay.ipv6,
                 dnsName: relay.dns, srvName: relay.dnsSrv, "\(what) relay")
         }
 
         let rewardAccount = try Address(from: .string(LedgerValues.required(pool.rewardAccount, "\(what) reward_account")))
-        let owners: [VerificationKeyHash] = try (pool.owners ?? []).map { owner in
+        let owners: [VerificationKeyHash] = try LedgerValues.required(pool.owners, "\(what) owners").map { owner in
             let address = try Address(from: .string(owner))
             guard case .verificationKeyHash(let vkh) = address.stakingPart else {
                 throw CardanoChainError.valueError("\(what) owner \(owner) is not a key stake address")
@@ -617,7 +735,8 @@ public actor IagonInsightChainContext: ChainContext {
             .retiring(epoch: try LedgerValues.required(pool.retiringEpoch, "\(what) retiring_epoch")
                 .checked("\(what) retiring_epoch"))
         case "retired": .retired
-        default: nil
+        case nil: nil
+        case let other?: throw CardanoChainError.valueError("\(what) has unknown status \(other)")
         }
         return StakePoolInfo(
             poolParams: params,
@@ -639,30 +758,78 @@ public actor IagonInsightChainContext: ChainContext {
             throw fail("DRep \(drepId)", response)
         }
         let what = "Iagon DRep \(drepId)"
+        try Self.checkIdentity(of: info.drepId, hex: info.hex, hasScript: info.hasScript, as: drep, what)
+        let active = try LedgerValues.required(info.active, "\(what) active")
+        // The deposit is held while a DRep is registered. Iagon also leaves it out for some
+        // DReps without saying why, so on its own that is no retirement.
+        let status: DRepStatus? = info.deposit != nil ? .registered : active ? nil : .retired
         return DRepInfo(
-            active: info.active ?? false,
+            active: active,
             drep: drep,
             anchor: nil,
             deposit: try info.deposit.map { try LedgerValues.integer(text: $0, "\(what) deposit") },
-            stake: try LedgerValues.integer(text: info.votingPower ?? "0", "\(what) voting_power"),
+            stake: try LedgerValues.integer(text: LedgerValues.required(info.votingPower, "\(what) voting_power"), "\(what) voting_power"),
             expiry: try info.activeUntil.map { try $0.checked("\(what) active_until") },
-            status: info.deposit == nil ? .retired : .registered
+            status: status
         )
     }
 
-    public func openGovActions() async throws -> [OpenGovAction] {
-        let epoch = try LedgerValues.integer(try await self.epoch(), as: UInt64.self, "current epoch")
+    /// Checks that a DRep record is about `drep`. The id's text does not say for certain
+    /// whether it is a key or a script, so the hash and the script flag beside it are read.
+    private static func checkIdentity(
+        of id: String?, hex: String?, hasScript: Bool?, as drep: DRep, _ what: String
+    ) throws {
+        switch drep.credential {
+        case .verificationKeyHash, .scriptHash:
+            let credential = try LedgerValues.credential(
+                isScript: LedgerValues.required(hasScript, "\(what) has_script"),
+                hex: LedgerValues.required(hex, "\(what) hex"), "\(what) hex")
+            let named: DRepType = switch credential {
+            case .verificationKeyHash(let hash): .verificationKeyHash(hash)
+            case .scriptHash(let hash): .scriptHash(hash)
+            }
+            try LedgerValues.same(named, as: drep.credential, "\(what) hex")
+        case .alwaysAbstain, .alwaysNoConfidence:
+            try LedgerValues.same(id.map { try DRep(from: $0).credential }, as: drep.credential, "\(what) drep_id")
+        }
+    }
+
+    /// The status Iagon's proposal list reports. `nil` for an open action, and for a row
+    /// without a status: its outcome epochs then say what became of it.
+    static func reportedStatus(_ status: String?, _ what: String) throws -> GovActionStatus? {
+        switch status?.lowercased() {
+        case nil, "active": nil
+        case "ratified": .ratified
+        case "enacted": .enacted
+        case "dropped": .dropped
+        case "expired": .expired
+        case let other?: throw CardanoChainError.valueError("\(what) has unknown status \(other)")
+        }
+    }
+
+    /// Every row of Iagon's proposal list.
+    private func proposals() async throws -> [Operations.GetGovernanceProposals.Output.Ok.Body.JsonPayload.DataPayloadPayload] {
         let rows = try await allPages("governance proposals") { limit, offset in
             let response = try await api.client.getGovernanceProposals(
                 query: .init(limit: limit, offset: offset, order: .desc))
             guard case .ok(let ok) = response else { throw fail("governance proposals", response) }
             let body = try ok.body.json
-            return (body.data ?? [], body.pagination?.hasMore)
+            return Page(
+                rows: body.data, success: body.success, hasMore: body.pagination?.hasMore,
+                total: body.pagination?.total)
         }
+        try LedgerValues.unrepeated(
+            rows.map { "\($0.txHash?.lowercased() ?? "?")#\($0.certIndex ?? -1)" }, "Iagon governance proposals")
+        return rows
+    }
+
+    public func openGovActions() async throws -> [OpenGovAction] {
+        let epoch = try LedgerValues.integer(try await self.epoch(), as: UInt64.self, "current epoch")
+        let rows = try await proposals()
         return try rows.compactMap { p in
             let what = "Iagon proposal \(p.txHash ?? "?")"
             let expiresAfter: UInt64? = try p.expirationEpoch.map { try $0.checked("\(what) expiration_epoch") }
-            let concluded = p.ratifiedEpoch != nil || p.enactedEpoch != nil
+            let concluded = try Self.reportedStatus(p.status, what) != nil || p.ratifiedEpoch != nil || p.enactedEpoch != nil
                 || p.droppedEpoch != nil || p.expiredEpoch != nil
             guard !concluded, OpenGovAction.isOpen(expiresAfter: expiresAfter, in: epoch) else { return nil }
             return OpenGovAction(
@@ -686,13 +853,7 @@ public actor IagonInsightChainContext: ChainContext {
     public func govActionInfo(govActionID: GovActionID) async throws -> GovActionInfo {
         let txHash = govActionID.transactionID.payload.toHex
         let index = Int(govActionID.govActionIndex)
-        let rows = try await allPages("governance proposals") { limit, offset in
-            let response = try await api.client.getGovernanceProposals(
-                query: .init(limit: limit, offset: offset, order: .desc))
-            guard case .ok(let ok) = response else { throw fail("governance proposals", response) }
-            let body = try ok.body.json
-            return (body.data ?? [], body.pagination?.hasMore)
-        }
+        let rows = try await proposals()
         guard let row = rows.first(where: { $0.txHash?.lowercased() == txHash && $0.certIndex == index }) else {
             throw CardanoChainError.valueError("Governance action \(txHash)#\(index) not found")
         }
@@ -709,7 +870,8 @@ public actor IagonInsightChainContext: ChainContext {
             ratifiedEpoch: try epoch(row.ratifiedEpoch, "ratified_epoch"),
             enactedEpoch: try epoch(row.enactedEpoch, "enacted_epoch"),
             droppedEpoch: try epoch(row.droppedEpoch, "dropped_epoch"),
-            expiredEpoch: try epoch(row.expiredEpoch, "expired_epoch")
+            expiredEpoch: try epoch(row.expiredEpoch, "expired_epoch"),
+            reportedStatus: try Self.reportedStatus(row.status, what)
         )
     }
 

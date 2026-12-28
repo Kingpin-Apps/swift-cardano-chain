@@ -51,7 +51,7 @@ op run --env-file ~/.secrets.env -- swift run my-tool
 | Genesis parameters, epoch, era, chain tip, last block slot | Genesis, epoch and block routes |
 | Protocol parameters | Epoch parameters, with the Plutus cost models in ledger order |
 | ``ChainContext/treasury()`` | The network supply |
-| ``ChainContext/utxos(address:)`` | Address UTxOs, 100 per request, with inline datums and reference scripts. Each reference script is fetched by hash and checked against that hash |
+| ``ChainContext/utxos(address:)`` | Address UTxOs, 100 per request, with inline datums and reference scripts. Each reference script is checked against its hash |
 | ``ChainContext/utxo(input:)`` | At least three requests (see below), with whether the output is spent |
 | ``ChainContext/transactionCBOR(hash:)`` | Transaction CBOR |
 | Submit and evaluate | The submit and evaluate routes |
@@ -80,17 +80,25 @@ For those, use ``NexusChainContext`` or a node-backed context. See <doc:Choosing
   because Iagon has no route for one action. It reads the action's body from the transaction
   that proposed it. The list gives no epoch the action was proposed in, so
   ``GovActionInfo/proposedIn`` is `nil`. The ratified, enacted, dropped and expired epochs are
-  filled.
+  filled. When only the row's status says that an action is over,
+  ``GovActionInfo/reportedStatus`` carries it.
 - ``ChainContext/utxo(input:)`` takes at least four requests. Iagon reports spending only in an
   address's output history, so the context reads the transaction's outputs, then the
   transaction's slot, then that address's outputs from that slot on. It also reads the
-  transaction's CBOR, because the outputs route leaves out reference scripts.
+  transaction's CBOR, because the outputs route leaves out reference scripts, and throws when
+  the output listed is not the one in the transaction.
+- ``ChainContext/utxos(address:)`` reads a list of more than one page as it stood at one slot,
+  so outputs that arrive or are spent meanwhile do not disturb it.
+- Native reference scripts are read from the transaction that carries them, because Iagon gives
+  them only as JSON, which does not keep the bytes their hash covers.
 - Iagon's DRep route gives the anchor URL but not its hash, so ``DRepInfo/anchor`` is `nil`.
 - Ratios such as execution prices arrive as JSON numbers. They are turned into exact
   fractions from their shortest decimal text, so `0.0000721` becomes `721/10000000`.
 - Lists are read 100 rows per request, to at most 1,000 pages. A longer list is refused, not
   cut short: the context throws ``CardanoChainError/operationError(_:)`` rather than return
   part of it.
+- A reply without its amount, balance, owners or script flag throws
+  ``CardanoChainError/valueError(_:)``, and so does a reply about something else than was asked.
 - Iagon's schemas were inferred from example responses. The shape of an output's spending
   transaction comes from the spec example and has not been seen live.
 

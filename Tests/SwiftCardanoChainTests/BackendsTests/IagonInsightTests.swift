@@ -37,9 +37,15 @@ private enum IagonFixture {
          "pagination":{"limit":100,"offset":0,"hasMore":false}}
         """)
     static let txUTxOs = MockRoute.json("""
-        {"success":true,"data":{"hash":"\(txHash)","outputs":[
-          {"output_index":1,"address":"\(address)","value":{"lovelace":2000000},"datum_hash":null,"datum_type":null}]}}
+        {"success":true,"data":{"hash":"\(txHash)","outputs":[\(txRow())]}}
         """)
+    static func txRow(
+        index: Int = 1, address: String = address, lovelace: Int = 2_000_000, assets: String = "{}", extra: String = ""
+    ) -> String {
+        """
+        {"output_index":\(index),"address":"\(address)","value":{"lovelace":\(lovelace),"assets":\(assets)}\(extra)}
+        """
+    }
     static let tx = MockRoute.json("""
         {"success":true,"data":{"hash":"\(txHash)","slot_no":205123390}}
         """)
@@ -60,7 +66,7 @@ private enum IagonFixture {
                                 {"index":1,"purpose":"mint","memory":20,"cpu":30}]}
         """)
     static let drepInfo = MockRoute.json("""
-        {"success":true,"data":{"drep_id":"\(drep)","hex":"7bdef7aaf3c925e97ca42d36f119b0469a12cca4a17ecfefc6900350",
+        {"success":true,"data":{"drep_id":"\(drep)","hex":"7bdef7aaf3c925e97ca42d36f119b0469a12cca4a17ecfefc6900350","has_script":false,
          "active":true,"deposit":"500000000","voting_power":"26520469480928","active_until":690,
          "anchor_url":"https://drep.one/drep.jsonld"}}
         """)
@@ -203,6 +209,8 @@ struct IagonInsightTests {
         return (TransactionInput(transactionId: id, index: 1), [
             SwiftIagonInsightAPI.Operations.GetTxsTxHashCbor.id: .json(
                 #"{"success":true,"data":{"tx_hash":"\#(id.payload.toHex)","cbor":"\#(cbor.toHex)"}}"#),
+            SwiftIagonInsightAPI.Operations.GetTxsTxHashUtxos.id: .json(
+                #"{"success":true,"data":{"hash":"\#(id.payload.toHex)","outputs":[\#(IagonFixture.txRow())]}}"#),
             SwiftIagonInsightAPI.Operations.GetOutputsAddressAddress.id: IagonFixture.outputs(
                 spentBy: nil, of: id.payload.toHex),
         ])
@@ -246,18 +254,33 @@ struct IagonInsightTests {
     @Test("utxo(input:) finds no script on a Byron transaction, which has another layout")
     func utxoByInputByron() async throws {
         let cbor = "839f8200d8185824825820c8b94c298792ea5f6805abe7877e0dacc78acf88c71e24b8b27d159ba20fb75000ff9f8282d818584283581cdc6a2c8e1609988d17f9fe51dedbbc64bf7dfa1f0ccccc7d32c0bc71a101581e581c3054e511bd5acd7f957464414128eee0f7a4fe0cf00af42f96c189e6001ad9e34c5b1b00000011364229648282d818584283581c774f81cc4ab27da0372bba4fa99b2ed3d656809a4089669d1eea8551a101581e581c5174c877950fc252d71656e17f4d7b558f997cca988745ac13fe8b7b001a69faf8311a223998c0ffa0"
-        var (_, routes) = try transaction()
+        let byron = try Address(from: .bytes(Data(hex: "82d818584283581cdc6a2c8e1609988d17f9fe51dedbbc64bf7dfa1f0ccccc7d32c0bc71a101581e581c3054e511bd5acd7f957464414128eee0f7a4fe0cf00af42f96c189e6001ad9e34c5b")))
+        var (input, routes) = try transaction()
         routes[SwiftIagonInsightAPI.Operations.GetTxsTxHashCbor.id] =
             .json(#"{"success":true,"data":{"cbor":"\#(cbor)"}}"#)
-        let (input, _) = try transaction()
+        let (shelley, _) = try await context(routes)
+        // No output of a Byron transaction is at a Shelley address.
+        await #expect(throws: CardanoChainError.self) { _ = try await shelley.utxo(input: input) }
+
+        let text = try #require(byron.byronAddress).toBase58()
+        routes[SwiftIagonInsightAPI.Operations.GetTxsTxHashUtxos.id] = .json(
+            #"{"success":true,"data":{"outputs":[\#(IagonFixture.txRow(index: 0, address: text, lovelace: 73_924_684_132))]}}"#)
+        input = TransactionInput(transactionId: input.transactionId, index: 0)
+        routes[SwiftIagonInsightAPI.Operations.GetOutputsAddressAddress.id] = .json("""
+            {"success":true,"data":[{"tx_hash":"\(input.transactionId.payload.toHex)","output_index":0,
+              "address":"\(text)","value":{"lovelace":73924684132},"spent_by":null}],
+             "pagination":{"limit":100,"offset":0,"hasMore":false}}
+            """)
         let (context, _) = try await context(routes)
         let found = try #require(try await context.utxo(input: input))
         #expect(found.0.output.script == nil)
+        #expect(found.0.output.address == byron)
     }
 
     @Test("utxo(input:) throws when the transaction sent is another one")
     func utxoByInputWrongTransaction() async throws {
-        let (_, routes) = try transaction()
+        var (_, routes) = try transaction()
+        routes[SwiftIagonInsightAPI.Operations.GetTxsTxHashUtxos.id] = IagonFixture.txUTxOs
         let other = TransactionInput(
             transactionId: try TransactionId(from: .string(IagonFixture.txHash)), index: 1)
         let (context, _) = try await context(routes)
@@ -279,11 +302,12 @@ struct IagonInsightTests {
     @Test("Evaluation keys each redeemer by tag and index")
     func evaluate() async throws {
         let (context, log) = try await context()
-        let units = try await context.evaluateTxCBOR(cbor: Data([0x84, 0xa0]))
+        let cbor = transactionCBOR(redeemers: ["spend:0", "mint:1"])
+        let units = try await context.evaluateTxCBOR(cbor: cbor)
         #expect(units["spend:0"] == ExecutionUnits(mem: 1700, steps: 476_468))
         #expect(units["mint:1"] == ExecutionUnits(mem: 20, steps: 30))
         let body = try #require(log.first(SwiftIagonInsightAPI.Operations.PostTxEvaluate.id)?.body)
-        #expect(String(decoding: body, as: UTF8.self).contains("84a0"))
+        #expect(String(decoding: body, as: UTF8.self).contains(cbor.toHex))
     }
 
     @Test("DRep info, and an unknown DRep")
@@ -352,5 +376,402 @@ struct IagonInsightTests {
         await #expect(throws: CardanoChainError.self) { _ = try await context.drepStakeDistribution() }
         await #expect(throws: CardanoChainError.self) { _ = try await context.spoStakeDistribution() }
         await #expect(throws: CardanoChainError.self) { _ = try await context.govActionsAll() }
+    }
+
+    // MARK: - Replies that are incomplete, contradictory or about something else
+
+    typealias Ops = SwiftIagonInsightAPI.Operations
+
+    private func context(
+        answer: @escaping @Sendable (SeenRequest) -> MockRoute?
+    ) async throws -> (IagonInsightChainContext, RequestLog) {
+        let transport = MockRouteTransport(routes: IagonFixture.all, answer: answer)
+        let client = SwiftIagonInsightAPI.Client(
+            serverURL: URL(string: try IagonInsightChainContext.baseURL(for: .mainnet))!, transport: transport)
+        return (try await IagonInsightChainContext(
+            apiKey: "iagi_fake", network: .mainnet, environmentVariable: nil, client: client), transport.log)
+    }
+
+    private static func row(
+        _ index: Int, tx: String = IagonFixture.txHash, address: String? = IagonFixture.address, extra: String = ""
+    ) -> String {
+        let address = address.map { #""address":"\#($0)","# } ?? ""
+        return #"{"transaction_id":"\#(tx)","output_index":\#(index),\#(address)"value":{"lovelace":\#(1_000_000 + index)}\#(extra)}"#
+    }
+
+    private static func page(_ rows: [String], hasMore: Bool, slot: Int? = 100) -> MockRoute {
+        let slot = slot.map { #","last_updated":{"slot_no":\#($0)}"# } ?? ""
+        return .json(
+            #"{"success":true,"data":[\#(rows.joined(separator: ","))],"pagination":{"hasMore":\#(hasMore)}\#(slot)}"#)
+    }
+
+    private var address: Address { get throws { try Address(from: .string(IagonFixture.address)) } }
+
+    @Test("A longer list is read at one slot, however short its pages are")
+    func pagesAtOneSlot() async throws {
+        let (context, log) = try await context { request in
+            guard request.operationID == Ops.GetUtxosAddressAddress.id else { return nil }
+            let offset = request.query("offset").flatMap { Int($0) } ?? 0
+            // Read without the slot, output 1 is spent after the first page.
+            var all = Array(0..<150)
+            if offset > 0, request.query("atSlot") != "100" { all.remove(at: 1) }
+            let rows = all.dropFirst(offset).prefix(50)
+            return Self.page(rows.map { Self.row($0) }, hasMore: offset + rows.count < all.count)
+        }
+        let utxos = try await context.utxos(address: address)
+        #expect(utxos.map { Int($0.input.index) } == Array(0..<150))
+        #expect(log.all.filter { $0.operationID == Ops.GetUtxosAddressAddress.id }.map { $0.query("atSlot") }
+            == [nil, "100", "100", "100"])
+    }
+
+    @Test("A page that is missing, or is empty and says there are more, throws", arguments: [
+        #"{"success":false,"error":"backend unavailable"}"#,
+        #"{"success":true}"#,
+        #"{"success":true,"data":[],"pagination":{"limit":100,"offset":100,"hasMore":true}}"#,
+    ], [0, 100])
+    func brokenPage(_ body: String, at broken: Int) async throws {
+        let (context, _) = try await context { request in
+            guard request.operationID == Ops.GetUtxosAddressAddress.id else { return nil }
+            return request.query("offset") == "\(broken)"
+                ? .json(body) : Self.page((0..<100).map { Self.row($0) }, hasMore: true)
+        }
+        await #expect(throws: CardanoChainError.self) { _ = try await context.utxos(address: address) }
+    }
+
+    @Test("An address without outputs has an empty list")
+    func emptyAddress() async throws {
+        let (context, _) = try await context([Ops.GetUtxosAddressAddress.id: Self.page([], hasMore: false)])
+        #expect(try await context.utxos(address: address).isEmpty)
+    }
+
+    @Test("A list that names an output twice, or needs a slot it does not give, throws")
+    func repeatedOutput() async throws {
+        let (twice, _) = try await context([
+            Ops.GetUtxosAddressAddress.id: Self.page([Self.row(1), Self.row(1)], hasMore: false)])
+        await #expect(throws: CardanoChainError.self) { _ = try await twice.utxos(address: address) }
+        let (slotless, _) = try await context([
+            Ops.GetUtxosAddressAddress.id: Self.page([Self.row(1)], hasMore: true, slot: nil)])
+        await #expect(throws: CardanoChainError.self) { _ = try await slotless.utxos(address: address) }
+    }
+
+    @Test("A proposal list shorter than its total throws")
+    func shortProposals() async throws {
+        let (context, _) = try await context([
+            Ops.GetGovernanceProposals.id: .json(
+                #"{"success":true,"data":[],"pagination":{"limit":100,"offset":0,"total":3,"hasMore":false}}"#)])
+        await #expect(throws: CardanoChainError.self) { _ = try await context.openGovActions() }
+    }
+
+    @Test("Outputs of another address, or of none, are refused", arguments: [
+        "addr1vy3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygs44r503", nil,
+    ])
+    func otherAddress(_ other: String?) async throws {
+        let (context, _) = try await context([
+            Ops.GetUtxosAddressAddress.id: Self.page([Self.row(0, address: other)], hasMore: false)])
+        await #expect(throws: (any Error).self) { _ = try await context.utxos(address: address) }
+    }
+
+    private static let datum = "923918e403bf43c34b4ef6b48eb2ee04babed17320d8d1b9ff9ad086e86f44ec"
+
+    @Test("A datum that contradicts its hash or its type is refused", arguments: [
+        #","datum_hash":"\#(datum)","datum_type":"inline","inline_datum":"d87a80""#,
+        #","datum_hash":"\#(datum)","datum_type":null,"inline_datum":"d87980""#,
+        #","datum_hash":"\#(datum)","datum_type":"hash","inline_datum":"d87980""#,
+        #","datum_hash":null,"datum_type":"hash","inline_datum":null"#,
+        #","datum_hash":null,"datum_type":"inline","inline_datum":null"#,
+    ])
+    func contradictoryDatum(_ extra: String) async throws {
+        let (context, _) = try await context([
+            Ops.GetUtxosAddressAddress.id: Self.page([Self.row(0, extra: extra)], hasMore: false)])
+        await #expect(throws: CardanoChainError.self) { _ = try await context.utxos(address: address) }
+    }
+
+    @Test("A datum by hash, inline, and none at all")
+    func datums() async throws {
+        let (context, _) = try await context([
+            Ops.GetUtxosAddressAddress.id: Self.page([
+                Self.row(0, extra: #","datum_hash":"\#(Self.datum)","datum_type":"hash","inline_datum":null"#),
+                Self.row(1, extra: #","datum_hash":"\#(Self.datum)","datum_type":"inline","inline_datum":"d87980""#),
+                Self.row(2, extra: #","datum_hash":null,"datum_type":null,"inline_datum":null"#),
+            ], hasMore: false)])
+        let outputs = try await context.utxos(address: address).map(\.output)
+        #expect(outputs[0].datumHash?.payload.toHex == Self.datum)
+        #expect(outputs[1].datumOption != nil && outputs[1].datumHash == nil)
+        #expect(outputs[2].datumOption == nil && outputs[2].datumHash == nil)
+    }
+
+    // MARK: Native reference scripts
+
+    private func carrierRoutes(_ carrier: ScriptCarrier, json: String) -> [String: MockRoute] {
+        [
+            Ops.GetUtxosAddressAddress.id: Self.page([
+                Self.row(3),
+                Self.row(0, tx: carrier.id, extra: #","script_hash":"\#(carrier.hash)""#),
+            ], hasMore: false),
+            Ops.GetScriptsScriptHash.id: .json(
+                #"{"success":true,"data":{"script_hash":"\#(carrier.hash)","type":"timelock"}}"#),
+            Ops.GetScriptsScriptHashJson.id: .json(#"{"success":true,"data":\#(json)}"#),
+            Ops.GetTxsTxHashCbor.id: .json(#"{"success":true,"data":{"cbor":"\#(carrier.cbor.toHex)"}}"#),
+        ]
+    }
+
+    @Test("A native script whose JSON does not give its hash is read from its transaction",
+          arguments: ScriptCarrier.unusual.indices)
+    func unusualNativeScript(_ index: Int) async throws {
+        let unusual = ScriptCarrier.unusual[index]
+        let carrier = try ScriptCarrier(script: unusual.script, at: IagonFixture.address)
+        let (context, _) = try await context(carrierRoutes(carrier, json: unusual.json))
+        let utxos = try await context.utxos(address: address)
+        #expect(utxos.count == 2)
+        let script = try #require(utxos.first { $0.input == carrier.input }?.output.script)
+        #expect(try scriptHash(script: script).payload.toHex == carrier.hash)
+    }
+
+    @Test("A script that cannot be read at all leaves the other outputs in the error")
+    func unreadableNativeScript() async throws {
+        let unusual = ScriptCarrier.unusual[0]
+        let carrier = try ScriptCarrier(script: unusual.script, at: IagonFixture.address)
+        var routes = carrierRoutes(carrier, json: unusual.json)
+        routes[Ops.GetTxsTxHashCbor.id] = .json(#"{"success":false}"#, status: 404)
+        let (context, _) = try await context(routes)
+        let error = await #expect(throws: IncompleteListError<UTxO>.self) {
+            _ = try await context.utxos(address: address)
+        }
+        #expect(error?.readable.map(\.input.index) == [3])
+        #expect(error?.unreadable.map(\.id) == ["\(carrier.id)#0"])
+    }
+
+    // MARK: utxo(input:)
+
+    private func routes(row: String, hash: String? = nil) throws -> (TransactionInput, [String: MockRoute]) {
+        var (input, routes) = try transaction()
+        routes[Ops.GetTxsTxHashUtxos.id] = .json(
+            #"{"success":true,"data":{"hash":"\#(hash ?? input.transactionId.payload.toHex)","outputs":[\#(row)]}}"#)
+        return (input, routes)
+    }
+
+    @Test("utxo(input:) refuses a row that is not the output in the transaction", arguments: [
+        IagonFixture.txRow(lovelace: 900_000_000),
+        IagonFixture.txRow(address: "addr1vy3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zyg3zygs44r503"),
+        IagonFixture.txRow(assets: #"{"\#(IagonFixture.policy).54":1}"#),
+        IagonFixture.txRow(extra: #","datum_type":"hash","datum_hash":"\#(datum)""#),
+        IagonFixture.txRow(extra: #","script_hash":"\#(String(repeating: "ab", count: 28))""#),
+    ])
+    func contradictedRow(_ row: String) async throws {
+        let (input, routes) = try routes(row: row)
+        let (context, _) = try await context(routes)
+        await #expect(throws: (any Error).self) { _ = try await context.utxo(input: input) }
+    }
+
+    @Test("utxo(input:) refuses a reply for another transaction, and an output its transaction lacks")
+    func otherTransaction() async throws {
+        let (input, other) = try routes(row: IagonFixture.txRow(), hash: IagonFixture.txHash)
+        let (context, _) = try await context(other)
+        await #expect(throws: CardanoChainError.self) { _ = try await context.utxo(input: input) }
+
+        let (_, extra) = try routes(row: IagonFixture.txRow(index: 7))
+        let (lacking, _) = try await self.context(extra)
+        let seventh = TransactionInput(transactionId: input.transactionId, index: 7)
+        await #expect(throws: CardanoChainError.self) { _ = try await lacking.utxo(input: seventh) }
+    }
+
+    // MARK: Accounts, pools and DReps
+
+    private static let pool = "pool1xytvsd9qnvqxpthh9p8k85e823trvn3npxeur8kr9zhkqz5uls9"
+
+    /// Iagon's reply for ``pool``, with `overrides` in place of its fields; `nil` leaves one out.
+    private static func poolReply(_ overrides: [String: String?] = [:]) -> MockRoute {
+        var fields: [String: String] = [
+            "pool_id": #""\#(pool)""#,
+            "vrf_key_hash": #""1ce187444d11030da18d8960da37b83eb9e52f4debdbed4da4d99d0b24262a04""#,
+            "pledge": #""250000000000""#, "margin": "0.01", "fixed_cost": #""340000000""#,
+            "reward_account": #""stake1u8plg2m74lnyqxr6m26gwf2n95a45d37pmj8vk8f4k92masjk6gw0""#,
+            "owners": #"["stake1u8plg2m74lnyqxr6m26gwf2n95a45d37pmj8vk8f4k92masjk6gw0"]"#,
+            "relays": #"[{"dns":"gateway.adavault.com","port":4021}]"#,
+            "active_stake": #""1""#, "live_stake": #""2""#, "status": #""active""#,
+        ]
+        for (key, value) in overrides { fields[key] = value }
+        return .json(#"{"success":true,"data":{"# + fields.map { #""\#($0)":\#($1)"# }.joined(separator: ",") + "}}")
+    }
+
+    @Test("A complete pool record is read, with or without a status")
+    func pool() async throws {
+        let (context, _) = try await context([Ops.GetPoolsPoolId.id: Self.poolReply()])
+        let pool = try await context.stakePoolInfo(poolId: Self.pool, strict: false)
+        #expect(pool.poolParams.pledge == 250_000_000_000)
+        #expect(pool.poolParams.poolOwners.count == 1)
+        guard case .registered = pool.status else {
+            Issue.record("status \(String(describing: pool.status))")
+            return
+        }
+        let (bare, _) = try await self.context([Ops.GetPoolsPoolId.id: Self.poolReply(["status": nil])])
+        #expect(try await bare.stakePoolInfo(poolId: Self.pool, strict: false).status == nil)
+    }
+
+    @Test("A pool record without its owners or relays, with an unknown status, or of another pool throws",
+          arguments: [
+            ["owners": nil], ["relays": nil], ["status": #""suspended""#], ["pool_id": nil],
+            ["pool_id": #""pool16fyda57p3c8gp5r6gmcq5tvqsp6mnzwvkxswgznkuh8wztrp6vv""#],
+          ] as [[String: String?]])
+    func incompletePool(_ overrides: [String: String?]) async throws {
+        let (context, _) = try await context([Ops.GetPoolsPoolId.id: Self.poolReply(overrides)])
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.stakePoolInfo(poolId: Self.pool, strict: false)
+        }
+    }
+
+    @Test("A slow metadata server does not hold a pool's details")
+    func slowMetadataServer() async throws {
+        let server = try LoopbackFileServer(document: PoolMetadataDownloadTests.document, pause: 50_000)
+        defer { withExtendedLifetime(server) {} }
+        let url = "http://127.0.0.1:\(server.port)/m.json", hash = String(repeating: "ab", count: 32)
+        let (context, _) = try await context([
+            Ops.GetPoolsPoolId.id: Self.poolReply(["metadata_url": "\"\(url)\"", "metadata_hash": "\"\(hash)\""])
+        ])
+        try await PoolMetadataDownload.$limit.withValue(.milliseconds(200)) {
+            let start = ContinuousClock.now
+            let pool = try await context.stakePoolInfo(poolId: Self.pool, strict: false)
+            #expect(pool.poolParams.poolMetadata?.poolMetadataHash?.payload.toHex == hash)
+            await #expect(throws: CardanoChainError.self) {
+                _ = try await context.stakePoolInfo(poolId: Self.pool, strict: true)
+            }
+            #expect(ContinuousClock.now - start < .seconds(3))
+        }
+    }
+
+    @Test("A metadata hash that is not 32 bytes stays readable", arguments: [
+        "abcd", String(repeating: "ab", count: 28),
+    ])
+    func shortMetadataHash(_ hash: String) async throws {
+        let (context, _) = try await context([
+            Ops.GetPoolsPoolId.id: Self.poolReply([
+                "metadata_url": #""http://127.0.0.1:9/m.json""#, "metadata_hash": "\"\(hash)\""])
+        ])
+        let pool = try await context.stakePoolInfo(poolId: Self.pool, strict: false)
+        #expect(pool.poolParams.poolMetadata?.poolMetadataHash?.payload.toHex == hash)
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.stakePoolInfo(poolId: Self.pool, strict: true)
+        }
+    }
+
+    @Test("An account without its rewards, or another account, throws", arguments: [
+        #""stake_address":"\#(IagonFixture.stake)","active":true,"rewards_sum":"1234567","withdrawn_rewards":"0""#,
+        #""stake_address":"stake1u99z3t8vv0ujswmnxfncyu5mfx42qd66njp22ka6gfga38g60qmsc","active":true,"available_rewards":"999""#,
+        #""active":true,"available_rewards":"999""#,
+    ])
+    func incompleteAccount(_ fields: String) async throws {
+        let (context, _) = try await context([
+            Ops.GetAccountsStakeAddress.id: .json(#"{"success":true,"data":{\#(fields)}}"#)])
+        await #expect(throws: (any Error).self) {
+            _ = try await context.stakeAddressInfo(address: try Address(from: .string(IagonFixture.stake)))
+        }
+    }
+
+    private static let drepIdentity =
+        #""drep_id":"\#(IagonFixture.drep)","hex":"7bdef7aaf3c925e97ca42d36f119b0469a12cca4a17ecfefc6900350","has_script":false"#
+
+    @Test("A DRep record without its stake or activity, or of another DRep, throws", arguments: [
+        drepIdentity + #","active":true,"deposit":"500000000","active_until":690"#,
+        drepIdentity + #","deposit":"500000000","voting_power":"7","active_until":690"#,
+        #""active":true,"deposit":"500000000","voting_power":"7""#,
+        drepIdentity.replacingOccurrences(of: "7bdef7", with: "7bdef8") + #","active":true,"voting_power":"7""#,
+        drepIdentity.replacingOccurrences(of: "false", with: "true") + #","active":true,"voting_power":"7""#,
+        "",
+    ])
+    func incompleteDRep(_ fields: String) async throws {
+        let (context, _) = try await context([
+            Ops.GetGovernanceDrepsDrepId.id: .json(#"{"success":true,"data":{\#(fields)}}"#)])
+        let drep = try DRep(from: IagonFixture.drep)
+        await #expect(throws: CardanoChainError.self) { _ = try await context.drepInfo(drep: drep) }
+    }
+
+    @Test("A DRep without a deposit is retired only when it is not active", arguments: [true, false])
+    func drepWithoutDeposit(active: Bool) async throws {
+        let (context, _) = try await context([
+            Ops.GetGovernanceDrepsDrepId.id: .json(
+                #"{"success":true,"data":{\#(Self.drepIdentity),"active":\#(active),"deposit":null,"voting_power":"7"}}"#)])
+        let info = try await context.drepInfo(drep: try DRep(from: IagonFixture.drep))
+        #expect(info.status == (active ? nil : .retired))
+        #expect(info.stake == 7)
+    }
+
+    // MARK: Governance actions
+
+    private func proposal(_ fields: String) async throws -> (IagonInsightChainContext, GovActionID) {
+        let url = Bundle.module.url(forResource: "nexus/transaction-cbor", withExtension: "json", subdirectory: "data")!
+        let object = try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+        let txHash = object["txHash"] as! String
+        let (context, _) = try await context([
+            Ops.GetGovernanceProposals.id: .json("""
+                {"success":true,"data":[{"tx_hash":"\(txHash)","cert_index":0,"type":"InfoAction",
+                  "deposit":"1000000000",\(fields)}],"pagination":{"limit":100,"offset":0,"hasMore":false}}
+                """),
+            Ops.GetTxsTxHashCbor.id: .json(#"{"success":true,"data":{"cbor":"\#(object["cbor"] as! String)"}}"#),
+        ])
+        return (context, GovActionID(transactionID: try TransactionId(from: .string(txHash)), govActionIndex: 0))
+    }
+
+    @Test("A concluded status counts without its epoch", arguments: [
+        ("ratified", GovActionStatus.ratified), ("enacted", .enacted), ("dropped", .dropped), ("expired", .expired),
+    ])
+    func concludedStatus(_ status: String, _ expected: GovActionStatus) async throws {
+        let (context, id) = try await proposal(
+            #""status":"\#(status)","expiration_epoch":680,"ratified_epoch":null,"enacted_epoch":null"#)
+        #expect(try await context.openGovActions().isEmpty)
+        #expect(try await context.govActionInfo(govActionID: id).status == expected)
+    }
+
+    @Test("An active action is open, and so is one without a status or outcome")
+    func openStatus() async throws {
+        for fields in [#""status":"active","expiration_epoch":680"#, #""expiration_epoch":680"#] {
+            let (context, _) = try await proposal(fields)
+            #expect(try await context.openGovActions().count == 1)
+        }
+        let (odd, id) = try await proposal(#""status":"something-new","expiration_epoch":680"#)
+        await #expect(throws: CardanoChainError.self) { _ = try await odd.openGovActions() }
+        await #expect(throws: CardanoChainError.self) { _ = try await odd.govActionInfo(govActionID: id) }
+    }
+
+    // MARK: Evaluation
+
+    @Test("An evaluation that is refused, partial, about other redeemers or negative throws", arguments: [
+        #"{"success":false,"error":"script failed"}"#,
+        #"{"success":true,"data":[]}"#,
+        #"{"success":true,"data":[{"index":0,"purpose":"mint","memory":1,"cpu":2}]}"#,
+        #"{"success":true,"data":[{"index":0,"purpose":"mint","memory":1,"cpu":2},{"index":7,"purpose":"spend","memory":1,"cpu":1}]}"#,
+        #"{"success":true,"data":[{"index":0,"purpose":"mint","memory":1,"cpu":2},{"index":1,"purpose":"mint","memory":-1700,"cpu":-476468}]}"#,
+        #"{"success":true,"data":[{"index":0,"purpose":"mint","memory":1,"cpu":2},{"index":1,"purpose":"mint","memory":3}]}"#,
+    ])
+    func incompleteEvaluation(_ body: String) async throws {
+        let (context, _) = try await context([Ops.PostTxEvaluate.id: .json(body)])
+        await #expect(throws: CardanoChainError.self) {
+            _ = try await context.evaluateTxCBOR(cbor: transactionCBOR(redeemers: ["mint:0", "mint:1"]))
+        }
+    }
+
+    // MARK: Protocol parameters
+
+    @Test("Parameters of the epoch before are neither returned nor kept")
+    func parametersOfTheirEpoch() async throws {
+        let url = Bundle.module.url(forResource: "iagon/parameters", withExtension: "json", subdirectory: "data")!
+        let old = String(decoding: try Data(contentsOf: url), as: UTF8.self)
+        let oldEpoch = try #require(old.firstMatch(of: /"epoch"\s*:\s*(\d+)/).flatMap { Int($0.1) })
+        let new = old.replacing(/"epoch"\s*:\s*\d+/, with: #""epoch":\#(oldEpoch + 1)"#, maxReplacements: 1)
+            .replacing(/"min_fee_b"\s*:\s*\d+/, with: #""min_fee_b":200000"#)
+        let state = Box((epoch: oldEpoch, parameters: old))
+        let (context, _) = try await context { request in
+            switch request.operationID {
+            case Ops.GetEpochsLatest.id:
+                .json(#"{"success":true,"data":{"tip":{"slot":1,"epoch":\#(state.value.epoch),"epoch_slot":1}}}"#)
+            case Ops.GetEpochsLatestParameters.id: .json(state.value.parameters)
+            default: nil
+            }
+        }
+        let before = try await context.protocolParameters()
+        #expect(before.txFeeFixed != 200_000)
+        state.value.epoch = oldEpoch + 1
+        await #expect(throws: CardanoChainError.self) { _ = try await context.protocolParameters() }
+        state.value.parameters = new
+        #expect(try await context.protocolParameters().txFeeFixed == 200_000)
     }
 }
