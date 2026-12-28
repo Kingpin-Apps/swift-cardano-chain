@@ -677,9 +677,9 @@ public actor NodeSocketChainContext: ChainContext {
 
         let hotCredential: CommitteeHotCredential?
         switch entry.state.hotCredentialStatus {
-        case .authorised(let cred), .resigned(let cred):
+        case .authorised(let cred):
             hotCredential = cred
-        case .notAuthorised:
+        case .notAuthorised, .resigned:
             hotCredential = nil
         }
 
@@ -712,9 +712,9 @@ public actor NodeSocketChainContext: ChainContext {
 
         let hotCredential: CommitteeHotCredential?
         switch entry.state.hotCredentialStatus {
-        case .authorised(let cred), .resigned(let cred):
+        case .authorised(let cred):
             hotCredential = cred
-        case .notAuthorised:
+        case .notAuthorised, .resigned:
             hotCredential = nil
         }
 
@@ -776,9 +776,9 @@ public actor NodeSocketChainContext: ChainContext {
         let members: [CommitteeStateInfo.Member] = state.members.map { entry in
             let hot: CommitteeHotCredential?
             switch entry.state.hotCredentialStatus {
-            case .authorised(let cred), .resigned(let cred):
+            case .authorised(let cred):
                 hot = cred
-            case .notAuthorised:
+            case .notAuthorised, .resigned:
                 hot = nil
             }
 

@@ -89,8 +89,7 @@ struct CommitteeResignationTests {
         #expect(NodeSocketChainContext.voteDelegation(of: script, in: delegatees)?.credential == .alwaysAbstain)
         #expect(NodeSocketChainContext.voteDelegation(of: key, in: delegatees) == nil)
         #expect(!NodeSocketChainContext.hasResigned(.notAuthorised))
-        #expect(NodeSocketChainContext.hasResigned(.resigned(CommitteeHotCredential(
-            credential: .verificationKeyHash(hash)))))
+        #expect(NodeSocketChainContext.hasResigned(.resigned(nil)))
     }
     #endif
 }
