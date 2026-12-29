@@ -83,6 +83,7 @@ public actor IagonInsightChainContext: ChainContext {
                 serverURL: try iagonNetwork.url(),
                 transport: URLSessionTransport(),
                 middlewares: [
+                    RefusalMiddleware(),
                     JSONDepthMiddleware(),
                     RateLimitMiddleware(),
                     HeaderMiddleware(name: .init("Authorization")!, value: "Bearer \(key)"),
@@ -652,9 +653,11 @@ public actor IagonInsightChainContext: ChainContext {
     }
 
     public func submitTxCBOR(cbor: Data) async throws -> String {
-        let response = try await api.client.postTxSubmit(body: .json(.init(tx: cbor.toHex)))
+        let (response, refused) = try await RefusalMiddleware.submit("Iagon Insight submit failed") {
+            try await api.client.postTxSubmit(body: .json(.init(tx: cbor.toHex)))
+        }
         guard case .ok(let ok) = response, let echoed = try ok.body.json.data?.txHash else {
-            throw CardanoChainError.transactionFailed("Iagon Insight submit failed: \(response)")
+            throw refused
         }
         return try LedgerValues.submittedTransactionId(echoed: echoed, cbor: cbor, "Iagon submit")
     }

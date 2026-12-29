@@ -341,7 +341,7 @@ public actor KoiosChainContext: ChainContext {
     /// The middlewares of the client a context makes.
     static func middlewares(apiKey: String?) -> [any ClientMiddleware] {
         [
-            JSONDepthMiddleware(), RateLimitMiddleware(), KoiosPagingMiddleware(),
+            RefusalMiddleware(), JSONDepthMiddleware(), RateLimitMiddleware(), KoiosPagingMiddleware(),
             HeaderMiddleware(name: .init("Authorization")!, value: apiKey.map { "Bearer \($0)" } ?? ""),
         ]
     }
@@ -817,14 +817,17 @@ public actor KoiosChainContext: ChainContext {
     /// Submit a transaction to the blockchain.
     /// - Parameter cbor: The serialized transaction to be submitted.
     /// - Returns: The transaction hash.
-    /// - Throws: `CardanoChainError.koiosError` if the transaction cannot be submitted.
+    /// - Throws: `CardanoChainError.transactionFailed`, with the reason Koios gives, if the
+    ///   transaction is refused.
     public func submitTxCBOR(cbor: Data) async throws -> String {
-        let response = try await api.client.submittx(
-            Operations.Submittx
-                .Input(
-                    body: Components.RequestBodies.Txbin.applicationCbor(HTTPBody(cbor))
-                )
-        )
+        let (response, refused) = try await RefusalMiddleware.submit("Failed to submit transaction") {
+            try await api.client.submittx(
+                Operations.Submittx
+                    .Input(
+                        body: Components.RequestBodies.Txbin.applicationCbor(HTTPBody(cbor))
+                    )
+            )
+        }
 
         switch response {
         case .accepted(let acceptedResponse):
@@ -837,7 +840,7 @@ public actor KoiosChainContext: ChainContext {
             // The id is the submitted transaction's own; Koios's echo must agree.
             return try LedgerValues.submittedTransactionId(echoed: result, cbor: cbor, "Koios submittx")
         default:
-            throw CardanoChainError.transactionFailed("Failed to submit transaction: \(response)")
+            throw refused
         }
     }
 

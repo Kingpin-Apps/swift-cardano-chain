@@ -86,7 +86,7 @@ public actor NexusChainContext: ChainContext {
                 serverURL: try nexusNetwork.url(),
                 transport: URLSessionTransport(),
                 middlewares: [
-                    JSONDepthMiddleware(), HeaderMiddleware(name: .init("X-Api-Key")!, value: key),
+                    RefusalMiddleware(), JSONDepthMiddleware(), HeaderMiddleware(name: .init("X-Api-Key")!, value: key),
                     SubmitResponseMiddleware(),
                 ]
             )
@@ -453,10 +453,12 @@ public actor NexusChainContext: ChainContext {
     }
 
     public func submitTxCBOR(cbor: Data) async throws -> String {
-        let response = try await api.client.submitTransaction(
-            query: .init(network: net()), body: .applicationCbor(HTTPBody(cbor)))
+        let (response, refused) = try await RefusalMiddleware.submit("Nexus submit failed") {
+            try await api.client.submitTransaction(
+                query: .init(network: net()), body: .applicationCbor(HTTPBody(cbor)))
+        }
         guard case .ok(let ok) = response else {
-            throw CardanoChainError.transactionFailed("Nexus submit failed: \(response)")
+            throw refused
         }
         let echoed: String
         switch ok.body {

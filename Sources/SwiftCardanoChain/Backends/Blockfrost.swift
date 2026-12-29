@@ -273,7 +273,7 @@ public actor BlockFrostChainContext: ChainContext {
                     serverURL: serverURL,
                     transport: URLSessionTransport(),
                     middlewares: [
-                        JSONDepthMiddleware(), RateLimitMiddleware(),
+                        RefusalMiddleware(), JSONDepthMiddleware(), RateLimitMiddleware(),
                         HeaderMiddleware(name: .projectId, value: api.projectId),
                     ]
                 )
@@ -767,19 +767,21 @@ public actor BlockFrostChainContext: ChainContext {
     /// - Throws: `CardanoChainError.transactionFailed` if the transaction cannot be
     ///   submitted or Blockfrost reports a different transaction id.
     public func submitTxCBOR(cbor: Data) async throws -> String {
-        let response = try await api.client.postTxSubmit(
-            Operations.PostTxSubmit
-                .Input(
-                    body: Operations.PostTxSubmit.Input.Body
-                        .applicationCbor(HTTPBody(cbor))
-                )
-        )
+        let (response, refused) = try await RefusalMiddleware.submit("Failed to submit transaction") {
+            try await api.client.postTxSubmit(
+                Operations.PostTxSubmit
+                    .Input(
+                        body: Operations.PostTxSubmit.Input.Body
+                            .applicationCbor(HTTPBody(cbor))
+                    )
+            )
+        }
 
         let echoed: String
         do {
             echoed = try response.ok.body.json
         } catch {
-            throw CardanoChainError.transactionFailed("Failed to submit transaction: \(response)")
+            throw refused
         }
         return try LedgerValues.submittedTransactionId(echoed: echoed, cbor: cbor, "Blockfrost submit")
     }

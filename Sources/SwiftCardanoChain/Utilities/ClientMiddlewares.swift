@@ -1,6 +1,7 @@
 import Foundation
 import HTTPTypes
 import OpenAPIRuntime
+import Synchronization
 
 /// Sends a fixed header with every request, unless its value is empty.
 struct HeaderMiddleware: ClientMiddleware {
@@ -134,5 +135,46 @@ public struct KoiosPagingMiddleware: ClientMiddleware {
             request.path = path + (path.contains("?") ? "&" : "?") + query
         }
         return try await next(request, body, baseURL)
+    }
+}
+
+/// Keeps the body of a reply that refuses a transaction, where the node's reason is.
+///
+/// The generated clients drop the body of a status that their API document gives no body
+/// for, such as Koios's 400, and only name the type of an undocumented one. So the body is
+/// read here, before the client sees the reply, and only inside ``submit(_:_:)``.
+struct RefusalMiddleware: ClientMiddleware {
+    /// The longest part of a body kept, in bytes.
+    static let limit = 8 * 1024
+
+    private final class Refusal: Sendable {
+        let message = Mutex<String?>(nil)
+    }
+
+    @TaskLocal private static var refusal: Refusal?
+
+    /// Sends a submission, and gives the error to throw should its response be a refusal.
+    ///
+    /// The error has the status and body of the reply. With a client that lacks this
+    /// middleware it describes the response instead.
+    static func submit<T>(
+        _ what: String, isolation: isolated (any Actor)? = #isolation, _ operation: () async throws -> T
+    ) async rethrows -> (response: T, refused: CardanoChainError) {
+        let refusal = Refusal()
+        let response = try await $refusal.withValue(refusal, operation: operation)
+        return (response, .transactionFailed("\(what): \(refusal.message.withLock { $0 } ?? "\(response)")"))
+    }
+
+    func intercept(
+        _ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String,
+        next: (HTTPRequest, HTTPBody?, URL) async throws -> (HTTPResponse, HTTPBody?)
+    ) async throws -> (HTTPResponse, HTTPBody?) {
+        let (response, responseBody) = try await next(request, body, baseURL)
+        guard let refusal = Self.refusal, response.status.kind != .successful else { return (response, responseBody) }
+        var data = Data()
+        if let responseBody { data = try await Data(collecting: responseBody, upTo: .max) }
+        let text = data.isEmpty ? "<no body>" : String(decoding: data.prefix(Self.limit), as: UTF8.self)
+        refusal.message.withLock { $0 = "Error code: \(response.status.code). Error message: \(text)" }
+        return (response, responseBody == nil ? nil : HTTPBody(data))
     }
 }
