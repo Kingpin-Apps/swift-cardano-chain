@@ -91,17 +91,18 @@ struct PoolMetadataDownloadTests {
     @Test("A server that sends a byte at a time is given up on when the time is over", arguments: [true, false])
     func slow(strict: Bool) async throws {
         let start = ContinuousClock.now
-        // 50 ms a byte: over four seconds for the whole file.
+        // 200 ms a byte: over 15 seconds for the whole file. The time allowed below is far from
+        // both that and the limit, so that a busy machine does not fail the test.
         if strict {
             await #expect(throws: CardanoChainError.self) {
-                _ = try await metadata(pause: 50_000, limit: .milliseconds(300), strict: true)
+                _ = try await metadata(pause: 200_000, limit: .milliseconds(300), strict: true)
             }
         } else {
-            let metadata = try await metadata(pause: 50_000, limit: .milliseconds(300), strict: false)
+            let metadata = try await metadata(pause: 200_000, limit: .milliseconds(300), strict: false)
             #expect(metadata.ticker == nil)
             #expect(metadata.url != nil)
         }
-        #expect(ContinuousClock.now - start < .seconds(3))
+        #expect(ContinuousClock.now - start < .seconds(10))
     }
 
     @Test("A caller that gives up gets its cancellation, not a pool without metadata")

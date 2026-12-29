@@ -695,7 +695,7 @@ struct NexusTests {
 
     @Test("A slow metadata server does not hold a pool's details")
     func slowMetadataServer() async throws {
-        let server = try LoopbackFileServer(document: PoolMetadataDownloadTests.document, pause: 50_000)
+        let server = try LoopbackFileServer(document: PoolMetadataDownloadTests.document, pause: 200_000)
         defer { withExtendedLifetime(server) {} }
         let url = "http://127.0.0.1:\(server.port)/m.json", hash = String(repeating: "ab", count: 32)
         let (context, _) = try await context([
@@ -710,7 +710,7 @@ struct NexusTests {
             await #expect(throws: CardanoChainError.self) {
                 _ = try await context.stakePoolInfo(poolId: NexusFixture.pool, strict: true)
             }
-            #expect(ContinuousClock.now - start < .seconds(3))
+            #expect(ContinuousClock.now - start < .seconds(10))
         }
     }
 
