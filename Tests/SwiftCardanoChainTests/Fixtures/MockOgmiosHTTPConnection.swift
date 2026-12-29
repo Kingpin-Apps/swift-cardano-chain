@@ -10,9 +10,12 @@ import SwiftOgmios
 final class MockOgmiosHTTPConnection: HTTPConnectable, @unchecked Sendable {
     /// Responses that replace the default for a JSON-RPC method.
     let overrides: [String: Data]
+    /// The body of `/health`.
+    let health: Data
 
-    init(overrides: [String: Data] = [:]) {
+    init(overrides: [String: Data] = [:], health: Data = OgmiosMockData.health) {
         self.overrides = overrides
+        self.health = health
     }
 
     func sendRequest(json: String) async throws -> Data {
@@ -61,7 +64,7 @@ final class MockOgmiosHTTPConnection: HTTPConnectable, @unchecked Sendable {
     }
 
     func get(url: URL) async throws -> Data {
-        return OgmiosMockData.health
+        return health
     }
 }
 
@@ -400,9 +403,32 @@ enum OgmiosMockData {
         }
         """.data(using: .utf8)!
 
-    /// A complete `/health` body. Every field here is non-optional on `SwiftOgmios.Health`,
-    /// so omitting any of them makes the decode fail and `chainTip()` silently fall back to
-    /// the ledger-state epoch query.
+    /// The `/health` body of a server that has only just started and knows nothing of its
+    /// node yet.
+    static let healthAtStart = """
+        {
+          "startTime": "2025-01-01T00:00:00.000000000Z",
+          "currentEra": null,
+          "lastKnownTip": "origin",
+          "lastTipUpdate": null,
+          "metrics": {
+            "activeConnections": 0,
+            "runtimeStats": {"cpuTime": 0, "currentHeapSize": 0, "gcCpuTime": 0, "maxHeapSize": 0},
+            "sessionDurations": {"max": 0, "mean": 0, "min": 0},
+            "totalConnections": 0,
+            "totalMessages": 0,
+            "totalUnrouted": 0
+          },
+          "connectionStatus": "disconnected",
+          "networkSynchronization": null,
+          "currentEpoch": null,
+          "slotInEpoch": null,
+          "version": "v6.13.0",
+          "network": null
+        }
+        """.data(using: .utf8)!
+
+    /// The `/health` body of a server in sync with its node.
     static let health = """
         {
           "startTime": "2025-01-01T00:00:00.000000000Z",
@@ -559,9 +585,10 @@ enum OgmiosMockData {
 
 /// Helper to create a mock OgmiosChainContext for testing.
 func createMockOgmiosChainContext(
-    network: SwiftCardanoCore.Network = .preview, overrides: [String: Data] = [:]
+    network: SwiftCardanoCore.Network = .preview, overrides: [String: Data] = [:],
+    health: Data = OgmiosMockData.health
 ) async throws -> OgmiosChainContext {
-    let mockConnection = MockOgmiosHTTPConnection(overrides: overrides)
+    let mockConnection = MockOgmiosHTTPConnection(overrides: overrides, health: health)
     let client = try await OgmiosClient(
         host: "localhost",
         port: 1337,

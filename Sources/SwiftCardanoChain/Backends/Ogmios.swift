@@ -319,7 +319,7 @@ public actor OgmiosChainContext: ChainContext {
 
         let health = try? await client.getServerHealth()
 
-        let syncProgress = health.map { String(format: "%.2f", $0.networkSynchronization * 100) }
+        let syncProgress = (health?.networkSynchronization).map { String(format: "%.2f", $0 * 100) }
 
         switch tipResponse {
         case .origin:
@@ -343,7 +343,7 @@ public actor OgmiosChainContext: ChainContext {
                 resolvedEpoch = try await epoch()
             }
             return ChainTip(
-                block: try (health?.lastKnownTip.height).map { try $0.checked("Ogmios health height") },
+                block: try (health?.lastKnownTip?.height).map { try $0.checked("Ogmios health height") },
                 epoch: try resolvedEpoch.checked("Ogmios epoch"),
                 era: health?.currentEra,
                 hash: point.id.description,
