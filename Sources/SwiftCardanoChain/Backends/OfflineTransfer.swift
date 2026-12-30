@@ -219,7 +219,13 @@ public actor OfflineTransferChainContext: ChainContext {
             description: "Signed Transaction",
             cborHex: cborHex
         )
-        let txEntry = OfflineTransferTransaction(txJson: txJSON)
+        // Named only when every input is known and belongs to one address
+        let inputs = tx.transactionBody.inputs.asArray
+        let source = offlineTransfer.addresses.first { info in
+            !inputs.isEmpty && inputs.allSatisfy { input in info.utxos.contains { $0.input == input } }
+        }
+        let txEntry = OfflineTransferTransaction(
+            fromAddress: try source?.address?.toBech32(), fromName: source?.name, txJson: txJSON)
         let historyEntry = OfflineTransferHistory(
             action: .saveTransaction(txId: txHash)
         )

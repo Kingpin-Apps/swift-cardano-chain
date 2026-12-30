@@ -311,6 +311,22 @@ struct OfflineTransferChainContextTests {
 
     // MARK: submitTxCBOR
 
+    @Test("A saved transaction names its sender only when one address owns every input")
+    func savedTransactionNamesSender() async throws {
+        let txData = try #require(Data(hexString: testTxCBORHex))
+        let input = try #require(try Transaction.fromCBOR(data: txData).transactionBody.inputs.asArray.first)
+        let address = try Address(from: .string(testAddressString))
+        for isKnown in [true, false] {
+            let utxo = UTxO(input: input, output: TransactionOutput(address: address, amount: Value(coin: 1)))
+            let info = try AddressInfo(name: "sender", address: address, utxos: isKnown ? [utxo] : [])
+            let (context, filePath) = try makeContext { $0.addresses = [info] }
+            _ = try await context.submitTxCBOR(cbor: txData)
+            let saved = try #require(try OfflineTransfer.load(from: filePath).transactions.first)
+            #expect(saved.fromAddress == (isKnown ? testAddressString : nil))
+            #expect(saved.fromName == (isKnown ? "sender" : nil))
+        }
+    }
+
     @Test("submitTxCBOR saves transaction to file and returns tx hash")
     func testSubmitTxCBOR() async throws {
         let (context, filePath) = try makeContext()

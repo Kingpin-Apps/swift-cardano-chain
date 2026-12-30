@@ -36,7 +36,7 @@ let package = Package(
         .package(url: "https://github.com/Kingpin-Apps/swift-cardano-core.git", from: "0.12.0"),
         // Linked only when the CLIBackends trait is on (see the target's dependencies below);
         // SwiftCardanoUtils declares no traits of its own, so nothing else needs enabling.
-        .package(url: "https://github.com/Kingpin-Apps/swift-cardano-utils.git", from: "0.5.14"),
+        .package(url: "https://github.com/Kingpin-Apps/swift-cardano-utils.git", from: "0.6.0"),
         .package(url: "https://github.com/Kingpin-Apps/swift-blockfrost-api.git", from: "0.5.0"),
         .package(url: "https://github.com/Kingpin-Apps/swift-handles-api.git", from: "0.1.3"),
         .package(url: "https://github.com/Kingpin-Apps/swift-iagon-insight-api.git", from: "0.4.0"),

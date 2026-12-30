@@ -8,6 +8,7 @@ import BigInt
 import Command
 import Foundation
 import Mockable
+import Path
 import SwiftCardanoCore
 import SwiftCardanoNetwork
 import SwiftCardanoUtils
@@ -383,6 +384,34 @@ struct CardanoCLIContextTests {
         }
     }
 
+    @Test("A cancelled submission ends with CancellationError, after the id was read")
+    func cancelledSubmission() async throws {
+        struct Runner: CommandRunning {
+            let base: MockCommandRunning
+            func run(
+                arguments: [String], environment: [String: String], workingDirectory: Path.AbsolutePath?
+            ) -> AsyncThrowingStream<CommandEvent, any Error> {
+                if arguments.contains("submit") {
+                    return AsyncThrowingStream { $0.finish(throwing: CancellationError()) }
+                }
+                if arguments.contains("txid") {
+                    return AsyncThrowingStream {
+                        $0.yield(.standardOutput([UInt8](String(repeating: "ab", count: 32).utf8)))
+                        $0.finish()
+                    }
+                }
+                return base.run(
+                    arguments: arguments, environment: environment, workingDirectory: workingDirectory)
+            }
+        }
+        let config = createMockConfig()
+        let runner = Runner(base: createCardaonCLIMockCommandRunner(config: config))
+        let context = try await CardanoCliChainContext(
+            nodeConfig: FilePath(configFilePath!), network: .preview,
+            cli: CardanoCLI(configuration: config, commandRunner: runner))
+        await #expect(throws: CancellationError.self) { _ = try await context.submitTxCBOR(cbor: Data([0x80])) }
+    }
+
     @Test("Test submitTxCBOR")
     func testSubmitTxCBOR() async throws {
         let config = createMockConfig()
@@ -403,7 +432,7 @@ struct CardanoCLIContextTests {
                 }
             )
             .run(
-                arguments: .any,
+                arguments: .matching { $0.contains("submit") },
                 environment: .any,
                 workingDirectory: .any
             )
@@ -416,7 +445,7 @@ struct CardanoCLIContextTests {
                 }
             )
             .run(
-                arguments: .any,
+                arguments: .matching { $0.contains("txid") },
                 environment: .any,
                 workingDirectory: .any
             )
@@ -446,7 +475,7 @@ struct CardanoCLIContextTests {
                 }
             )
             .run(
-                arguments: .any,
+                arguments: .matching { $0.contains("submit") },
                 environment: .any,
                 workingDirectory: .any
             )
@@ -459,7 +488,7 @@ struct CardanoCLIContextTests {
                 }
             )
             .run(
-                arguments: .any,
+                arguments: .matching { $0.contains("txid") },
                 environment: .any,
                 workingDirectory: .any
             )
@@ -489,7 +518,7 @@ struct CardanoCLIContextTests {
                 }
             )
             .run(
-                arguments: .any,
+                arguments: .matching { $0.contains("submit") },
                 environment: .any,
                 workingDirectory: .any
             )
@@ -502,7 +531,7 @@ struct CardanoCLIContextTests {
                 }
             )
             .run(
-                arguments: .any,
+                arguments: .matching { $0.contains("txid") },
                 environment: .any,
                 workingDirectory: .any
             )

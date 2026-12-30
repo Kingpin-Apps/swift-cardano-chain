@@ -578,21 +578,25 @@ public actor CardanoCliChainContext: ChainContext {
             throw CardanoChainError.valueError("Failed to write transaction to temporary file")
         }
 
+        // The transaction ID first: once the transaction is sent, no error may hide that.
+        let txid: String
+        do {
+            txid = try await cli.transaction.txId(arguments: ["--tx-file", tempFile.path])
+        } catch let error as CancellationError {
+            throw error
+        } catch {
+            throw CardanoChainError.valueError("Unable to get the transaction id: \(error)")
+        }
+
         // Submit the transaction
         do {
             let _ = try await cli.transaction.submit(arguments: ["--tx-file", tempFile.path])
+        } catch let error as CancellationError {
+            // The node may have the transaction already; look it up by its ID.
+            throw error
         } catch {
             throw CardanoChainError.transactionFailed(
                 "Failed to submit transaction: \(error)")
-        }
-
-        // Get the transaction ID
-        var txid: String
-        do {
-            txid = try await cli.transaction.txId(arguments: ["--tx-file", tempFile.path])
-        } catch {
-            throw CardanoChainError.valueError(
-                "Unable to get transaction id for \(tempFile.path): \(error)")
         }
 
         return txid
