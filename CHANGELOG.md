@@ -1,3 +1,11 @@
+## 0.20.1 (2026-12-30)
+
+### Fix
+
+- read the transaction id before sending and name the sender of offline transactions
+- guard provider clients and require their audited versions
+- give the provider's reason when it refuses a transaction
+
 ## 0.20.0 (2026-12-28)
 
 ### Fix
