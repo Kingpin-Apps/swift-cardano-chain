@@ -33,7 +33,7 @@ let package = Package(
         ),
     ],
     dependencies: [
-        .package(url: "https://github.com/Kingpin-Apps/swift-cardano-core.git", from: "0.12.0"),
+        .package(url: "https://github.com/Kingpin-Apps/swift-cardano-core.git", from: "0.12.1"),
         // Linked only when the CLIBackends trait is on (see the target's dependencies below);
         // SwiftCardanoUtils declares no traits of its own, so nothing else needs enabling.
         .package(url: "https://github.com/Kingpin-Apps/swift-cardano-utils.git", from: "0.6.0"),
@@ -44,7 +44,7 @@ let package = Package(
         .package(url: "https://github.com/Kingpin-Apps/swift-koios.git", from: "0.4.0"),
         .package(url: "https://github.com/Kingpin-Apps/swift-ogmios.git", from: "0.5.0"),
         .package(url: "https://github.com/Kingpin-Apps/swift-kupo.git", from: "0.3.0"),
-        .package(url: "https://github.com/Kingpin-Apps/swift-utxorpc.git", from: "0.1.0"),
+        .package(url: "https://github.com/Kingpin-Apps/swift-utxorpc.git", from: "0.1.2"),
         .package(url: "https://github.com/Kingpin-Apps/swift-yaci-api.git", from: "0.3.0"),
         .package(url: "https://github.com/Kingpin-Apps/swift-cardano-network.git", from: "2.0.0"),
         .package(url: "https://github.com/Kingpin-Apps/swift-cardano-uplc.git", from: "0.10.0"),
