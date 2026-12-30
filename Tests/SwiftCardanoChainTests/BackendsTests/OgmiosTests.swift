@@ -244,6 +244,18 @@ struct OgmiosChainContextTests {
         #expect(tip.syncProgress == "100.00")
     }
 
+    @Test("chainTip leaves out what a server that just started does not know")
+    func testChainTipOfStartingServer() async throws {
+        let context = try await createMockOgmiosChainContext(health: OgmiosMockData.healthAtStart)
+        let tip = try await context.chainTip()
+        #expect(tip.slot == 90_918_798)
+        #expect(tip.epoch == 1052)  // from the ledger-state query
+        #expect(tip.block == nil)
+        #expect(tip.era == nil)
+        #expect(tip.slotInEpoch == nil)
+        #expect(tip.syncProgress == nil)
+    }
+
     @Test("Test genesisParameters via mock client")
     func testGenesisParametersViaMockClient() async throws {
         let context = try await createMockOgmiosChainContext()

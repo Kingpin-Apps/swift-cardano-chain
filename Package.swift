@@ -42,7 +42,7 @@ let package = Package(
         .package(url: "https://github.com/Kingpin-Apps/swift-iagon-insight-api.git", from: "0.4.0"),
         .package(url: "https://github.com/Kingpin-Apps/swift-nexus-api.git", from: "0.1.3"),
         .package(url: "https://github.com/Kingpin-Apps/swift-koios.git", from: "0.4.0"),
-        .package(url: "https://github.com/Kingpin-Apps/swift-ogmios.git", from: "0.4.3"),
+        .package(url: "https://github.com/Kingpin-Apps/swift-ogmios.git", from: "0.5.0"),
         .package(url: "https://github.com/Kingpin-Apps/swift-kupo.git", from: "0.3.0"),
         .package(url: "https://github.com/Kingpin-Apps/swift-utxorpc.git", from: "0.1.0"),
         .package(url: "https://github.com/Kingpin-Apps/swift-yaci-api.git", from: "0.3.0"),
