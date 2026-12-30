@@ -1,7 +1,6 @@
 import BigInt
 import Foundation
 import OpenAPIRuntime
-import OpenAPIURLSession
 import SwiftCardanoCore
 import SwiftCardanoNetwork
 import SwiftKoios
@@ -327,7 +326,7 @@ public actor KoiosChainContext: ChainContext {
                 basePath: basePath,
                 client: Client(
                     serverURL: serverURL,
-                    transport: URLSessionTransport(),
+                    transport: providerTransport(),
                     middlewares: Self.middlewares(apiKey: api.apiKey)
                 )
             )
@@ -341,7 +340,7 @@ public actor KoiosChainContext: ChainContext {
     /// The middlewares of the client a context makes.
     static func middlewares(apiKey: String?) -> [any ClientMiddleware] {
         [
-            RefusalMiddleware(), JSONDepthMiddleware(), RateLimitMiddleware(), KoiosPagingMiddleware(),
+            RefusalMiddleware(), RateLimitMiddleware(), KoiosPagingMiddleware(),
             HeaderMiddleware(name: .init("Authorization")!, value: apiKey.map { "Bearer \($0)" } ?? ""),
         ]
     }

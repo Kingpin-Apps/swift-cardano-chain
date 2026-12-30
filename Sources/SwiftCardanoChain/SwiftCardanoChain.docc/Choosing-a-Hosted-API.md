@@ -69,6 +69,17 @@ Every context conforms to ``ChainContext``, so you can change your mind later wi
 the rest of your code. To use more than one, wrap them in your own type that tries one, then
 the other, on ``CardanoChainError/notImplemented(_:)``.
 
+## Passing Your Own Client
+
+The client a context makes for itself follows a redirect only on the same scheme, host and
+port, so your API key never reaches another server. It also keeps no cache, and cuts a script or datum
+that nests more than 64 levels deep out of a reply, so that one hostile output does not block
+the rest of a list.
+
+A client you pass in with `client:` has only what you give it. Build it with the
+`GuardedTransport` of its package for the redirect rule. That transport refuses a whole reply
+that nests more than 128 levels deep.
+
 ## See Also
 
 - <doc:Using-Nexus>

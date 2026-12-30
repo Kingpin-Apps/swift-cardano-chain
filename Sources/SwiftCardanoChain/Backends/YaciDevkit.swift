@@ -1,7 +1,6 @@
 import BigInt
 import Foundation
 import OpenAPIRuntime
-import OpenAPIURLSession
 import SwiftCardanoCore
 import SwiftCardanoNetwork
 import SwiftYaciAPI
@@ -148,8 +147,7 @@ public actor YaciDevkitChainContext: ChainContext {
                 api = try Yaci(
                     basePath: basePath,
                     client: SwiftYaciAPI.Client(
-                        serverURL: api.baseURL, transport: URLSessionTransport(),
-                        middlewares: [JSONDepthMiddleware()]))
+                        serverURL: api.baseURL, transport: providerTransport()))
             }
             self.api = api
         } catch let error as YaciAPIError {

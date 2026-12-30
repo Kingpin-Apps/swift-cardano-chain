@@ -1,7 +1,6 @@
 import BigInt
 import Foundation
 import OpenAPIRuntime
-import OpenAPIURLSession
 import SwiftCardanoCore
 import SwiftCardanoNetwork
 import SwiftIagonInsightAPI
@@ -81,10 +80,9 @@ public actor IagonInsightChainContext: ChainContext {
             network: iagonNetwork, apiKey: key, environmentVariable: nil,
             client: client ?? SwiftIagonInsightAPI.Client(
                 serverURL: try iagonNetwork.url(),
-                transport: URLSessionTransport(),
+                transport: providerTransport(),
                 middlewares: [
                     RefusalMiddleware(),
-                    JSONDepthMiddleware(),
                     RateLimitMiddleware(),
                     HeaderMiddleware(name: .init("Authorization")!, value: "Bearer \(key)"),
                 ]

@@ -1,7 +1,6 @@
 import BigInt
 import Foundation
 import OpenAPIRuntime
-import OpenAPIURLSession
 import SwiftCardanoCore
 import SwiftCardanoNetwork
 import SwiftNexusAPI
@@ -84,9 +83,9 @@ public actor NexusChainContext: ChainContext {
             // The client Nexus would make, with a limit on how deep its replies nest.
             client: client ?? SwiftNexusAPI.Client(
                 serverURL: try nexusNetwork.url(),
-                transport: URLSessionTransport(),
+                transport: providerTransport(),
                 middlewares: [
-                    RefusalMiddleware(), JSONDepthMiddleware(), HeaderMiddleware(name: .init("X-Api-Key")!, value: key),
+                    RefusalMiddleware(), HeaderMiddleware(name: .init("X-Api-Key")!, value: key),
                     SubmitResponseMiddleware(),
                 ]
             )

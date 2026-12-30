@@ -192,17 +192,17 @@ struct ReferenceScriptRoutesTests {
         #expect(error?.unreadable.map(\.id) == ["\(carrier.id)#0"])
     }
 
-    // Swift runs tests on threads of 512 KiB, on which decoding 200 levels does not fit.
-    @Test("JSON of 200 levels is read, and of more leaves the other outputs or throws, without a crash",
-          arguments: Backend.allCases, [200, 1000, 5000])
+    // The clients refuse ledger JSON of more than 128 levels.
+    @Test("JSON of 100 levels is read, and of more than 128 leaves the other outputs or throws, without a crash",
+          arguments: Backend.allCases, [100, 200, 1000, 5000])
     private func deepJSON(_ backend: Backend, levels: Int) async throws {
         let json = nested(levels).json
-        let carrier = try carrier(backend, levels == 200 ? nested(levels).cbor : nested(0).cbor)
+        let carrier = try carrier(backend, levels == 100 ? nested(levels).cbor : nested(0).cbor)
         let (context, _) = try await backend.context([(carrier.id, carrier.hash, json)]) { route in
             route == .transaction || route == .scriptCBOR
                 ? .empty(status: 404) : backend.reply(route, carrier, json: json)
         }
-        if levels == 200 {
+        if levels == 100 {
             let found = try await utxos(context, backend).first { $0.input == carrier.input }?.output.script
             #expect(try found.map { try scriptHash(script: $0).payload.toHex } == carrier.hash)
         } else if backend == .koios {
@@ -219,7 +219,9 @@ struct ReferenceScriptRoutesTests {
     func koiosUnusual(_ index: Int) async throws {
         let unusual = ScriptCarrier.unusual[index]
         let carrier = try carrier(.koios, unusual.script)
-        let (context, _) = try await Backend.koios.context([(carrier.id, carrier.hash, unusual.json)]) {
+        let (context, _) = try await Backend.koios.context(
+            [(carrier.id, carrier.hash, unusual.json)], middlewares: [JSONDepthMiddleware()]
+        ) {
             Backend.koios.reply($0, carrier, json: unusual.json)
         }
         let utxos = try await utxos(context, .koios)

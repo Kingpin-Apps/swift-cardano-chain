@@ -37,15 +37,15 @@ let package = Package(
         // Linked only when the CLIBackends trait is on (see the target's dependencies below);
         // SwiftCardanoUtils declares no traits of its own, so nothing else needs enabling.
         .package(url: "https://github.com/Kingpin-Apps/swift-cardano-utils.git", from: "0.5.14"),
-        .package(url: "https://github.com/Kingpin-Apps/swift-blockfrost-api.git", from: "0.4.0"),
-        .package(url: "https://github.com/Kingpin-Apps/swift-handles-api.git", from: "0.1.1"),
-        .package(url: "https://github.com/Kingpin-Apps/swift-iagon-insight-api.git", from: "0.3.0"),
-        .package(url: "https://github.com/Kingpin-Apps/swift-nexus-api.git", from: "0.1.2"),
-        .package(url: "https://github.com/Kingpin-Apps/swift-koios.git", from: "0.3.0"),
+        .package(url: "https://github.com/Kingpin-Apps/swift-blockfrost-api.git", from: "0.5.0"),
+        .package(url: "https://github.com/Kingpin-Apps/swift-handles-api.git", from: "0.1.3"),
+        .package(url: "https://github.com/Kingpin-Apps/swift-iagon-insight-api.git", from: "0.4.0"),
+        .package(url: "https://github.com/Kingpin-Apps/swift-nexus-api.git", from: "0.1.3"),
+        .package(url: "https://github.com/Kingpin-Apps/swift-koios.git", from: "0.4.0"),
         .package(url: "https://github.com/Kingpin-Apps/swift-ogmios.git", from: "0.4.3"),
-        .package(url: "https://github.com/Kingpin-Apps/swift-kupo.git", from: "0.2.1"),
+        .package(url: "https://github.com/Kingpin-Apps/swift-kupo.git", from: "0.3.0"),
         .package(url: "https://github.com/Kingpin-Apps/swift-utxorpc.git", from: "0.1.0"),
-        .package(url: "https://github.com/Kingpin-Apps/swift-yaci-api.git", from: "0.2.0"),
+        .package(url: "https://github.com/Kingpin-Apps/swift-yaci-api.git", from: "0.3.0"),
         .package(url: "https://github.com/Kingpin-Apps/swift-cardano-network.git", from: "2.0.0"),
         .package(url: "https://github.com/Kingpin-Apps/swift-cardano-uplc.git", from: "0.10.0"),
         // Direct dep (was transitive via SwiftCardanoUtils, now trait-gated out): OfflineTransfer

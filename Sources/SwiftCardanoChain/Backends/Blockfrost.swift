@@ -1,7 +1,6 @@
 import BigInt
 import Foundation
 import OpenAPIRuntime
-import OpenAPIURLSession
 import SwiftBlockfrostAPI
 import SwiftCardanoCore
 import SwiftCardanoNetwork
@@ -271,9 +270,9 @@ public actor BlockFrostChainContext: ChainContext {
                 basePath: basePath,
                 client: Client(
                     serverURL: serverURL,
-                    transport: URLSessionTransport(),
+                    transport: providerTransport(),
                     middlewares: [
-                        RefusalMiddleware(), JSONDepthMiddleware(), RateLimitMiddleware(),
+                        RefusalMiddleware(), RateLimitMiddleware(),
                         HeaderMiddleware(name: .projectId, value: api.projectId),
                     ]
                 )

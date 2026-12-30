@@ -21,6 +21,9 @@ indirect enum ChainJSON: Codable, Sendable, Hashable {
     case array([ChainJSON])
     case string(String)
     case number(Decimal)
+    /// A number the client could not hold exactly. No reader takes it for a value, and
+    /// it does not encode.
+    case inexactNumber(Double)
     case bool(Bool)
     case null
 
@@ -50,6 +53,9 @@ indirect enum ChainJSON: Codable, Sendable, Hashable {
         case .array(let value): try container.encode(value)
         case .string(let value): try container.encode(value)
         case .number(let value): try container.encode(value)
+        case .inexactNumber(let value):
+            throw EncodingError.invalidValue(value, .init(
+                codingPath: encoder.codingPath, debugDescription: "The number has lost digits."))
         case .bool(let value): try container.encode(value)
         case .null: try container.encodeNil()
         }
@@ -122,6 +128,7 @@ extension SwiftBlockfrostAPI.LedgerJSON: ChainJSONConvertible {
         case .array(let elements): .array(elements.map(\.chainJSON))
         case .string(let text): .string(text)
         case .number(let value): .number(value)
+        case .inexactNumber(let value): .inexactNumber(value)
         case .bool(let value): .bool(value)
         case .null: .null
         }
@@ -135,6 +142,7 @@ extension SwiftKoios.LedgerJSON: ChainJSONConvertible {
         case .array(let elements): .array(elements.map(\.chainJSON))
         case .string(let text): .string(text)
         case .number(let value): .number(value)
+        case .inexactNumber(let value): .inexactNumber(value)
         case .bool(let value): .bool(value)
         case .null: .null
         }
@@ -148,6 +156,7 @@ extension SwiftYaciAPI.LedgerJSON: ChainJSONConvertible {
         case .array(let elements): .array(elements.map(\.chainJSON))
         case .string(let text): .string(text)
         case .number(let value): .number(value)
+        case .inexactNumber(let value): .inexactNumber(value)
         case .bool(let value): .bool(value)
         case .null: .null
         }

@@ -90,8 +90,9 @@ struct JSONDepthMiddleware: ClientMiddleware {
 /// Threads with room for decoding JSON as deep as `JSONDecoder` accepts, 512 levels.
 ///
 /// ``JSONDepthMiddleware`` is only in the clients this package makes. A context can also be
-/// given a client, whose replies are decoded as they came. The reads of scripts and outputs
-/// run here, because the threads of Swift's own pool are too small for those.
+/// given a client, whose replies are decoded as they came. The providers' ledger JSON types
+/// stop at 128 levels, which can still be too deep for the threads of Swift's own pool, so
+/// the reads of scripts and outputs run here.
 final class DeepStack: TaskExecutor {
     /// Runs `operation`, and what it awaits, on these threads.
     static func run<T>(
