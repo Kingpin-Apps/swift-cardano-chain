@@ -1,3 +1,9 @@
+## 0.20.2 (2026-12-31)
+
+### Fix
+
+- **deps**: require swift-cardano-utils 0.6.1 and resolve the latest packages
+
 ## 0.20.1 (2026-12-30)
 
 ### Fix
