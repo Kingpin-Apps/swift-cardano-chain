@@ -1,3 +1,9 @@
+## 0.20.3 (2027-01-01)
+
+### Fix
+
+- **deps**: require swift-cardano-core 0.13.1, swift-utxorpc 0.1.3, swift-cardano-utils 0.6.3, swift-cardano-uplc 0.10.1, swift-cardano-network 2.0.1 and swift-ogmios 0.5.1
+
 ## 0.20.2 (2026-12-31)
 
 ### Fix
